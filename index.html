@@ -98,7 +98,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.3.0-step3</span>
+          <span class="mono">v0.3.1-step3</span>
         </div>
       </section>
 
@@ -384,9 +384,10 @@
                 <span class="dot-radius-help-tooltip">
                   Removes what cannot be stitched, measured in real size:<br><br>
                   <b>Min Area</b>: smaller areas are merged into the neighbour they share the longest border with.<br>
-                  <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br><br>
+                  <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br>
+                  <b>Smooth Edges</b>: wiggles in outlines smaller than this are smoothed away.<br><br>
                   <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br><br>
-                  Show in Red: red = too small, orange = too thin.
+                  Show in Red: red = too small, orange = too thin, purple = edge smoothed.
                 </span>
               </span>
             </div>
@@ -418,11 +419,23 @@
                 <input id="minWidth_slider" type="range" min="0" max="5" step="0.1" value="0.5" />
               </div>
 
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="smoothEdges">Smooth Edges</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="smoothEdges" type="number" min="0" max="5" step="0.1" value="0.5" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="smoothEdges_slider" type="range" min="0" max="5" step="0.1" value="0.5" />
+                <div class="hint">Removes wiggles in outlines smaller than this, so shapes are simpler to stitch and need fewer points. Larger values also round off sharp tips and remove thin lines.</div>
+              </div>
+
               <div class="row">
                 <label class="toggle-label" for="cleanupHighlight">Show in Red</label>
                 <input class="checkbox" id="cleanupHighlight" type="checkbox" />
               </div>
-              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin).</div>
+              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed).</div>
 
               <div class="palette-actions two">
                 <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click an area on the image to always keep it">

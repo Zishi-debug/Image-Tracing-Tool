@@ -1129,7 +1129,7 @@ img, svg, canvas { display: block; }
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.3.0-step3</span>
+          <span class="mono">v0.3.1-step3</span>
         </div>
       </section>
 
@@ -1415,9 +1415,10 @@ img, svg, canvas { display: block; }
                 <span class="dot-radius-help-tooltip">
                   Removes what cannot be stitched, measured in real size:<br><br>
                   <b>Min Area</b>: smaller areas are merged into the neighbour they share the longest border with.<br>
-                  <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br><br>
+                  <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br>
+                  <b>Smooth Edges</b>: wiggles in outlines smaller than this are smoothed away.<br><br>
                   <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br><br>
-                  Show in Red: red = too small, orange = too thin.
+                  Show in Red: red = too small, orange = too thin, purple = edge smoothed.
                 </span>
               </span>
             </div>
@@ -1449,11 +1450,23 @@ img, svg, canvas { display: block; }
                 <input id="minWidth_slider" type="range" min="0" max="5" step="0.1" value="0.5" />
               </div>
 
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="smoothEdges">Smooth Edges</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="smoothEdges" type="number" min="0" max="5" step="0.1" value="0.5" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="smoothEdges_slider" type="range" min="0" max="5" step="0.1" value="0.5" />
+                <div class="hint">Removes wiggles in outlines smaller than this, so shapes are simpler to stitch and need fewer points. Larger values also round off sharp tips and remove thin lines.</div>
+              </div>
+
               <div class="row">
                 <label class="toggle-label" for="cleanupHighlight">Show in Red</label>
                 <input class="checkbox" id="cleanupHighlight" type="checkbox" />
               </div>
-              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin).</div>
+              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed).</div>
 
               <div class="palette-actions two">
                 <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click an area on the image to always keep it">
@@ -2625,8 +2638,9 @@ img, svg, canvas { display: block; }
 //      it shares the longest border with (smallest first, repeated until none are left)
 //   Areas the user marked to keep (a click on the image) are never changed.
 //
+//   3. smooth edges: wiggles in outlines smaller than "Smooth Edges" are removed
 // Returns the cleaned labels plus a mask of what was (or, when cleanup is off, would be) changed:
-//   1 = too thin, 2 = too small.
+//   1 = too thin, 2 = too small, 3 = edge smoothed.
 
 (self.EVTModules = self.EVTModules || []).push(function cleanupModule(EVT) {
   "use strict";
@@ -2865,8 +2879,36 @@ img, svg, canvas { display: block; }
   }
 
   // ---------------------------------------------------------------------------
+  // 3. Smooth edges: every color's area is blurred as a soft mask and each pixel goes to the color
+  //    with the strongest mask. Wiggles in an outline that are smaller than sigma disappear, larger
+  //    shapes stay (a kind of curvature flow). Kept areas do not change.
+  // ---------------------------------------------------------------------------
+  function smoothEdges(labels, w, h, k, sigmaPx, keep) {
+    if (!(sigmaPx >= 0.5)) return labels;
+    const blur = EVT.color.gaussianBlur;
+    const n = w * h;
+    const best = new Float32Array(n).fill(-1);
+    const out = new Uint8Array(n);
+    const mask = new Float32Array(n);
+    const present = new Uint8Array(k);
+    for (let i = 0; i < n; i++) present[labels[i]] = 1;
+    for (let j = 0; j < k; j++) {
+      if (!present[j]) continue;
+      for (let i = 0; i < n; i++) mask[i] = labels[i] === j ? 1 : 0;
+      const m = blur(mask, w, h, sigmaPx);
+      for (let i = 0; i < n; i++) {
+        // tiny bias towards the current color so flat ties do not flip
+        const v = m[i] + (labels[i] === j ? 1e-4 : 0);
+        if (v > best[i]) { best[i] = v; out[i] = j; }
+      }
+    }
+    if (keep) for (let i = 0; i < n; i++) if (keep[i]) out[i] = labels[i];
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
   // Full cleanup
-  //   params: { enabled, minAreaMm2, minWidthMm, keepPoints: [{u, v}] }
+  //   params: { enabled, minAreaMm2, minWidthMm, smoothEdgesMm, keepPoints: [{u, v}] }
   // ---------------------------------------------------------------------------
   function cleanup(labels, w, h, pxPerMm, palette, params) {
     const k = palette.length;
@@ -2903,8 +2945,9 @@ img, svg, canvas { display: block; }
       // 1) thin parts
       if (r >= 0.75) out = reassignThin(labels, thin, w, h, k);
       // 2) small areas (after thinning, which can leave new small pieces). Kept areas are found again
-      //    on the thinned labels: they were not changed, so the clicked points still sit inside them.
-      if (minAreaPx > 0) {
+      //    on the current labels: they were not changed, so the clicked points still sit inside them.
+      const mergeSmall = () => {
+        if (!(minAreaPx > 0)) return;
         const mid = connectedRegions(out, w, h);
         const keepMid = new Set();
         (params.keepPoints || []).forEach((pt) => {
@@ -2913,6 +2956,15 @@ img, svg, canvas { display: block; }
           keepMid.add(mid.region[y * w + x]);
         });
         out = mergeSmallRegions(out, w, h, minAreaPx, [...keepMid], palette).labels;
+      };
+      mergeSmall();
+      // 3) smooth edges, then merge any small pieces the smoothing left behind
+      const sigma = Math.max(0, params.smoothEdgesMm || 0) * pxPerMm;
+      if (sigma >= 0.5) {
+        const beforeSmooth = out;
+        out = smoothEdges(out, w, h, k, sigma, keep);
+        for (let i = 0; i < out.length; i++) if (out[i] !== beforeSmooth[i] && !problems[i]) problems[i] = 3;
+        mergeSmall();
       }
       const after = connectedRegions(out, w, h);
       let changed = 0;
@@ -2928,7 +2980,7 @@ img, svg, canvas { display: block; }
     return { labels: out, problems, stats };
   }
 
-  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, cleanup };
+  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, cleanup };
 });
 
 </script>
@@ -3310,7 +3362,7 @@ img, svg, canvas { display: block; }
       picking: false,
       keepPicking: false,
       problems: null, // Uint8Array: 1 = too thin, 2 = too small
-      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, keepPoints: [], highlight: false },
+      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
@@ -3341,6 +3393,7 @@ img, svg, canvas { display: block; }
           enabled: s.cleanup.enabled,
           minAreaMm2: s.cleanup.minAreaMm2,
           minWidthMm: s.cleanup.minWidthMm,
+          smoothEdgesMm: s.cleanup.smoothEdgesMm,
           keepPoints: s.cleanup.keepPoints,
         },
       };
@@ -3448,6 +3501,7 @@ img, svg, canvas { display: block; }
           const v = s.problems[i];
           if (!v) continue;
           if (v === 1) { d[p] = 255; d[p + 1] = 140; d[p + 2] = 0; } // too thin: orange
+          else if (v === 3) { d[p] = 150; d[p + 1] = 60; d[p + 2] = 220; } // edge smoothed: purple
           else { d[p] = 230; d[p + 1] = 20; d[p + 2] = 40; } // too small: red
           d[p + 3] = 235;
         }
@@ -3487,11 +3541,11 @@ img, svg, canvas { display: block; }
       // Min Width only works when it spans at least ~1.5 pixels of the working image
       const widthPx = s.cleanup.minWidthMm * res.workPxPerMm;
       if (s.cleanup.minWidthMm > 0 && widthPx < 1.5) {
-        const minUseful = (1.5 / res.workPxPerMm).toFixed(1);
+        const minUseful = (Math.ceil((1.5 / res.workPxPerMm) * 10) / 10).toFixed(1);
         el.textContent += ` · Min Width has no effect below ${minUseful} mm at this resolution`;
       }
       $("cleanupHighlightHint").textContent = s.cleanup.enabled
-        ? "Marks what the cleanup changed (red = too small, orange = too thin)."
+        ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed)."
         : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
       const n = s.cleanup.keepPoints.length;
       $("clearKeptButton").disabled = n === 0;
@@ -4019,6 +4073,11 @@ img, svg, canvas { display: block; }
       s.cleanup.minWidthMm = Math.max(0, v);
       scheduleRun();
     });
+    pair("smoothEdges", "smoothEdges_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.cleanup.smoothEdgesMm = Math.max(0, v);
+      scheduleRun();
+    });
     $("cleanupHighlight").addEventListener("change", (e) => {
       s.cleanup.highlight = e.target.checked;
       renderProblems();
@@ -4108,6 +4167,8 @@ img, svg, canvas { display: block; }
         s.cleanup.enabled = cl.enabled !== false;
         s.cleanup.minAreaMm2 = Number.isFinite(Number(cl.minAreaMm2)) ? Number(cl.minAreaMm2) : 2;
         s.cleanup.minWidthMm = Number.isFinite(Number(cl.minWidthMm)) ? Number(cl.minWidthMm) : 0.5;
+        s.cleanup.smoothEdgesMm = Number.isFinite(Number(cl.smoothEdgesMm)) ? Number(cl.smoothEdgesMm) : 0.5;
+        $("smoothEdges").value = $("smoothEdges_slider").value = s.cleanup.smoothEdgesMm;
         s.cleanup.highlight = !!cl.highlight;
         s.cleanup.keepPoints = Array.isArray(cl.keepPoints) ? cl.keepPoints : [];
         $("cleanupEnabled").checked = s.cleanup.enabled;

@@ -8,8 +8,9 @@
 //      it shares the longest border with (smallest first, repeated until none are left)
 //   Areas the user marked to keep (a click on the image) are never changed.
 //
+//   3. smooth edges: wiggles in outlines smaller than "Smooth Edges" are removed
 // Returns the cleaned labels plus a mask of what was (or, when cleanup is off, would be) changed:
-//   1 = too thin, 2 = too small.
+//   1 = too thin, 2 = too small, 3 = edge smoothed.
 
 (self.EVTModules = self.EVTModules || []).push(function cleanupModule(EVT) {
   "use strict";
@@ -248,8 +249,36 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 3. Smooth edges: every color's area is blurred as a soft mask and each pixel goes to the color
+  //    with the strongest mask. Wiggles in an outline that are smaller than sigma disappear, larger
+  //    shapes stay (a kind of curvature flow). Kept areas do not change.
+  // ---------------------------------------------------------------------------
+  function smoothEdges(labels, w, h, k, sigmaPx, keep) {
+    if (!(sigmaPx >= 0.5)) return labels;
+    const blur = EVT.color.gaussianBlur;
+    const n = w * h;
+    const best = new Float32Array(n).fill(-1);
+    const out = new Uint8Array(n);
+    const mask = new Float32Array(n);
+    const present = new Uint8Array(k);
+    for (let i = 0; i < n; i++) present[labels[i]] = 1;
+    for (let j = 0; j < k; j++) {
+      if (!present[j]) continue;
+      for (let i = 0; i < n; i++) mask[i] = labels[i] === j ? 1 : 0;
+      const m = blur(mask, w, h, sigmaPx);
+      for (let i = 0; i < n; i++) {
+        // tiny bias towards the current color so flat ties do not flip
+        const v = m[i] + (labels[i] === j ? 1e-4 : 0);
+        if (v > best[i]) { best[i] = v; out[i] = j; }
+      }
+    }
+    if (keep) for (let i = 0; i < n; i++) if (keep[i]) out[i] = labels[i];
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
   // Full cleanup
-  //   params: { enabled, minAreaMm2, minWidthMm, keepPoints: [{u, v}] }
+  //   params: { enabled, minAreaMm2, minWidthMm, smoothEdgesMm, keepPoints: [{u, v}] }
   // ---------------------------------------------------------------------------
   function cleanup(labels, w, h, pxPerMm, palette, params) {
     const k = palette.length;
@@ -286,8 +315,9 @@
       // 1) thin parts
       if (r >= 0.75) out = reassignThin(labels, thin, w, h, k);
       // 2) small areas (after thinning, which can leave new small pieces). Kept areas are found again
-      //    on the thinned labels: they were not changed, so the clicked points still sit inside them.
-      if (minAreaPx > 0) {
+      //    on the current labels: they were not changed, so the clicked points still sit inside them.
+      const mergeSmall = () => {
+        if (!(minAreaPx > 0)) return;
         const mid = connectedRegions(out, w, h);
         const keepMid = new Set();
         (params.keepPoints || []).forEach((pt) => {
@@ -296,6 +326,15 @@
           keepMid.add(mid.region[y * w + x]);
         });
         out = mergeSmallRegions(out, w, h, minAreaPx, [...keepMid], palette).labels;
+      };
+      mergeSmall();
+      // 3) smooth edges, then merge any small pieces the smoothing left behind
+      const sigma = Math.max(0, params.smoothEdgesMm || 0) * pxPerMm;
+      if (sigma >= 0.5) {
+        const beforeSmooth = out;
+        out = smoothEdges(out, w, h, k, sigma, keep);
+        for (let i = 0; i < out.length; i++) if (out[i] !== beforeSmooth[i] && !problems[i]) problems[i] = 3;
+        mergeSmall();
       }
       const after = connectedRegions(out, w, h);
       let changed = 0;
@@ -311,5 +350,5 @@
     return { labels: out, problems, stats };
   }
 
-  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, cleanup };
+  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, cleanup };
 });

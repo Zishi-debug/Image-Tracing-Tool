@@ -30,7 +30,7 @@
       picking: false,
       keepPicking: false,
       problems: null, // Uint8Array: 1 = too thin, 2 = too small
-      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, keepPoints: [], highlight: false },
+      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
@@ -61,6 +61,7 @@
           enabled: s.cleanup.enabled,
           minAreaMm2: s.cleanup.minAreaMm2,
           minWidthMm: s.cleanup.minWidthMm,
+          smoothEdgesMm: s.cleanup.smoothEdgesMm,
           keepPoints: s.cleanup.keepPoints,
         },
       };
@@ -168,6 +169,7 @@
           const v = s.problems[i];
           if (!v) continue;
           if (v === 1) { d[p] = 255; d[p + 1] = 140; d[p + 2] = 0; } // too thin: orange
+          else if (v === 3) { d[p] = 150; d[p + 1] = 60; d[p + 2] = 220; } // edge smoothed: purple
           else { d[p] = 230; d[p + 1] = 20; d[p + 2] = 40; } // too small: red
           d[p + 3] = 235;
         }
@@ -207,11 +209,11 @@
       // Min Width only works when it spans at least ~1.5 pixels of the working image
       const widthPx = s.cleanup.minWidthMm * res.workPxPerMm;
       if (s.cleanup.minWidthMm > 0 && widthPx < 1.5) {
-        const minUseful = (1.5 / res.workPxPerMm).toFixed(1);
+        const minUseful = (Math.ceil((1.5 / res.workPxPerMm) * 10) / 10).toFixed(1);
         el.textContent += ` · Min Width has no effect below ${minUseful} mm at this resolution`;
       }
       $("cleanupHighlightHint").textContent = s.cleanup.enabled
-        ? "Marks what the cleanup changed (red = too small, orange = too thin)."
+        ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed)."
         : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
       const n = s.cleanup.keepPoints.length;
       $("clearKeptButton").disabled = n === 0;
@@ -739,6 +741,11 @@
       s.cleanup.minWidthMm = Math.max(0, v);
       scheduleRun();
     });
+    pair("smoothEdges", "smoothEdges_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.cleanup.smoothEdgesMm = Math.max(0, v);
+      scheduleRun();
+    });
     $("cleanupHighlight").addEventListener("change", (e) => {
       s.cleanup.highlight = e.target.checked;
       renderProblems();
@@ -828,6 +835,8 @@
         s.cleanup.enabled = cl.enabled !== false;
         s.cleanup.minAreaMm2 = Number.isFinite(Number(cl.minAreaMm2)) ? Number(cl.minAreaMm2) : 2;
         s.cleanup.minWidthMm = Number.isFinite(Number(cl.minWidthMm)) ? Number(cl.minWidthMm) : 0.5;
+        s.cleanup.smoothEdgesMm = Number.isFinite(Number(cl.smoothEdgesMm)) ? Number(cl.smoothEdgesMm) : 0.5;
+        $("smoothEdges").value = $("smoothEdges_slider").value = s.cleanup.smoothEdgesMm;
         s.cleanup.highlight = !!cl.highlight;
         s.cleanup.keepPoints = Array.isArray(cl.keepPoints) ? cl.keepPoints : [];
         $("cleanupEnabled").checked = s.cleanup.enabled;
