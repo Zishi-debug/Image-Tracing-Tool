@@ -109,6 +109,10 @@
 
     function computeColors(p, working, smoothed, ringWalk) {
       const { width: w, height: h } = working;
+      // narrow transition bands (fades between two colors) are dissolved: up to 3 mm wide, or wider
+      // when smoothing is strong (smoothing spreads a fade over a wider band)
+      const smoothMm = smoothingMmFor(p, working);
+      const bandPx = Math.max(3, 2 * smoothMm) * working.pxPerMm;
       let paletteLab, lockedFlags, labels, thresholds = null;
       if (p.mode === "tones") {
         const hist = smoothed.lHistAll;
@@ -120,6 +124,7 @@
         const toneMeans = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
         labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
         labels = C.majorityFilter(labels, w, h, levels, 2);
+        labels = C.dissolveBlendBands(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, null, bandPx);
         paletteLab = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
         lockedFlags = paletteLab.map(() => false);
       } else {
@@ -135,7 +140,9 @@
           let lab = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, pal);
           lab = C.removeEdgeRings(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, smoothed.grad, smoothed.flatLimit, ringWalk);
           lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
-          return C.majorityFilter(lab, w, h, pal.length, 2);
+          lab = C.majorityFilter(lab, w, h, pal.length, 2);
+          const lockedNow = pal.map((_, j) => !!lockedFlags[j]);
+          return C.dissolveBlendBands(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, lockedNow, bandPx);
         };
         labels = assign(paletteLab);
         const autoPalette = !(p.palette && p.palette.length);

@@ -2190,6 +2190,74 @@ img, svg, canvas { display: block; }
   }
 
   // ---------------------------------------------------------------------------
+  // Transition bands. Where one color fades into another over a few millimetres (stipple thinning
+  // out over a background, soft fur edges), the fade becomes its own narrow band of in-between color
+  // around the shape. An area is treated as such a band when it
+  //   - is narrow (average width = 2 x area / border length, below maxWidthPx),
+  //   - touches mainly two other colors a and b (each at least 20 % of its border),
+  //   - and its color is a blend of a and b.
+  // Its pixels then go to a or b, whichever color they are closer to, which places one clean cut in
+  // the middle of the fade. Wide areas (a real grey shadow) and locked colors are left alone.
+  // ---------------------------------------------------------------------------
+  function dissolveBlendBands(labels, L, A, B, w, h, palette, locked, maxWidthPx) {
+    const n = w * h, k = palette.length;
+    if (k < 3) return labels;
+    const region = new Int32Array(n).fill(-1);
+    const stack = new Int32Array(n);
+    const out = Uint8Array.from(labels);
+    const border = new Float64Array(k);
+    let changed = 0;
+    for (let s0 = 0; s0 < n; s0++) {
+      if (region[s0] >= 0) continue;
+      const j = labels[s0];
+      // flood fill this area, counting its border against each other color
+      const pixels = [];
+      let top = 0;
+      stack[top++] = s0;
+      region[s0] = s0;
+      border.fill(0);
+      let perimeter = 0;
+      while (top > 0) {
+        const p = stack[--top];
+        pixels.push(p);
+        const x = p % w;
+        const nb = [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p >= w ? p - w : -1, p < n - w ? p + w : -1];
+        for (const q of nb) {
+          if (q < 0) continue;
+          if (labels[q] === j) {
+            if (region[q] < 0) { region[q] = s0; stack[top++] = q; }
+          } else {
+            border[labels[q]]++;
+            perimeter++;
+          }
+        }
+      }
+      if (locked && locked[j]) continue;
+      if (perimeter === 0) continue;
+      const width = (2 * pixels.length) / perimeter;
+      if (width > maxWidthPx) continue;
+      // two main neighbouring colors
+      let a = -1, b = -1;
+      for (let c = 0; c < k; c++) {
+        if (c === j) continue;
+        if (a < 0 || border[c] > border[a]) { b = a; a = c; }
+        else if (b < 0 || border[c] > border[b]) b = c;
+      }
+      if (a < 0 || b < 0) continue;
+      if (border[a] < 0.2 * perimeter || border[b] < 0.2 * perimeter) continue;
+      if (deltaE(palette[a], palette[b]) < 12) continue;
+      if (!isOpticalBlend(palette[j], palette[a], palette[b], 0.2)) continue;
+      const pa = palette[a], pb = palette[b];
+      for (const p of pixels) {
+        const c = [L[p], A[p], B[p]];
+        out[p] = deltaE(c, pa) <= deltaE(c, pb) ? a : b;
+        changed++;
+      }
+    }
+    return changed ? out : labels;
+  }
+
+  // ---------------------------------------------------------------------------
   // Gradient magnitude (Sobel on all three Lab channels)
   // ---------------------------------------------------------------------------
   function gradientMagnitude(L, A, B, w, h) {
@@ -2583,15 +2651,42 @@ img, svg, canvas { display: block; }
   }
 
   // Is color c (roughly) a blend of colors a and b? Edge pixels between two areas look like this.
-  function isBlendOf(c, a, b, margin) {
+  // margin: how close to either end the blend may be (0.1 = between 10 % and 90 %)
+  // relTol: allowed distance from the a-b line, as a share of the a-b distance (min 6 ΔE)
+  function isBlendOf(c, a, b, margin, relTol) {
     margin = margin == null ? 0.1 : margin;
+    relTol = relTol == null ? 0.15 : relTol;
     const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
     if (len2 < 1) return false;
     const t = ((c[0] - a[0]) * ab[0] + (c[1] - a[1]) * ab[1] + (c[2] - a[2]) * ab[2]) / len2;
     if (t < margin || t > 1 - margin) return false;
     const p = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
-    return deltaE(c, p) < Math.max(6, 0.15 * Math.sqrt(len2));
+    return deltaE(c, p) < Math.max(6, relTol * Math.sqrt(len2));
+  }
+
+  // Optical blend: dots or fibres of two colors seen together mix in LINEAR light, not along a
+  // straight line in Lab. Is c (Lab) close to some mix of a and b (Lab) in linear light?
+  // Measured on the samples: real fades are 9-13 % of the a-b distance off the mix line, a saturated
+  // orange line between cream and brown is 49 % off. Threshold 20 % (at least 6 ΔE).
+  function toLinear(lab) {
+    const rgb = labToRgb(lab[0], lab[1], lab[2]);
+    return rgb.map((v) => SRGB_TO_LINEAR[v]);
+  }
+  function isOpticalBlend(c, a, b, maxShare) {
+    maxShare = maxShare == null ? 0.2 : maxShare;
+    const A = toLinear(a), Bv = toLinear(b), X = toLinear(c);
+    const ab = [Bv[0] - A[0], Bv[1] - A[1], Bv[2] - A[2]];
+    const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if (len2 < 1e-6) return false;
+    let t = ((X[0] - A[0]) * ab[0] + (X[1] - A[1]) * ab[1] + (X[2] - A[2]) * ab[2]) / len2;
+    if (t < 0.05 || t > 0.95) return false;
+    const enc = (v) => {
+      v = Math.min(1, Math.max(0, v));
+      return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
+    };
+    const mix = rgbToLab(enc(A[0] + t * ab[0]), enc(A[1] + t * ab[1]), enc(A[2] + t * ab[2]));
+    return deltaE(c, mix) < Math.max(6, maxShare * deltaE(a, b));
   }
 
   // Colors whose pixels sit mostly on edges AND that look like a blend of two other colors
@@ -2618,7 +2713,7 @@ img, svg, canvas { display: block; }
   }
 
   EVT.color = {
-    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, removeEdgeRings,
+    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
     rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, gaussianBlur, gradientMagnitude, percentile,
     labHistogram, kmeans, mergeClusters, deltaE, assignNearest, assignByLightness, majorityFilter,
     labelAreas, labelMeans, lightnessHistogram, multiOtsu,
@@ -3097,6 +3192,10 @@ img, svg, canvas { display: block; }
 
     function computeColors(p, working, smoothed, ringWalk) {
       const { width: w, height: h } = working;
+      // narrow transition bands (fades between two colors) are dissolved: up to 3 mm wide, or wider
+      // when smoothing is strong (smoothing spreads a fade over a wider band)
+      const smoothMm = smoothingMmFor(p, working);
+      const bandPx = Math.max(3, 2 * smoothMm) * working.pxPerMm;
       let paletteLab, lockedFlags, labels, thresholds = null;
       if (p.mode === "tones") {
         const hist = smoothed.lHistAll;
@@ -3108,6 +3207,7 @@ img, svg, canvas { display: block; }
         const toneMeans = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
         labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
         labels = C.majorityFilter(labels, w, h, levels, 2);
+        labels = C.dissolveBlendBands(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, null, bandPx);
         paletteLab = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
         lockedFlags = paletteLab.map(() => false);
       } else {
@@ -3123,7 +3223,9 @@ img, svg, canvas { display: block; }
           let lab = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, pal);
           lab = C.removeEdgeRings(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, smoothed.grad, smoothed.flatLimit, ringWalk);
           lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
-          return C.majorityFilter(lab, w, h, pal.length, 2);
+          lab = C.majorityFilter(lab, w, h, pal.length, 2);
+          const lockedNow = pal.map((_, j) => !!lockedFlags[j]);
+          return C.dissolveBlendBands(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, lockedNow, bandPx);
         };
         labels = assign(paletteLab);
         const autoPalette = !(p.palette && p.palette.length);
