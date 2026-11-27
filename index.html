@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EVT - Embroidery Vector Tool</title>
+  <!-- Inter font (optional: falls back to the system font when offline) -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <!-- style.css is shared with VSPT and kept identical; ui.css holds everything EVT adds -->
+  <link href="style.css" rel="stylesheet" type="text/css" />
+  <link href="ui.css" rel="stylesheet" type="text/css" />
+</head>
+
+<body>
+  <!-- Startup Info Modal (same component as VSPT) -->
+  <div id="startupInfoModal" class="startup-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="startupInfoTitle">
+    <div class="startup-modal-card">
+      <div class="startup-modal-icon"><i data-icon="info" class="icon-lg"></i></div>
+      <h2 id="startupInfoTitle" class="startup-modal-title">Welcome to EVT</h2>
+      <p class="startup-modal-text">
+        EVT turns sketches, illustrations, photos and patterns into clean vector files for embroidery (SVG, opens in Illustrator).
+      </p><br>
+      <p class="startup-modal-text">
+        Size your image in your Illustrator template, then export it. The real size is read from the file
+        (72 ppi if the file does not record one, the same as VSPT). Exporting at 300 ppi gives sharper edges.
+      </p>
+      <button class="startup-modal-button" type="button" id="startupInfoClose">Got it</button>
+    </div>
+  </div>
+
+  <div class="app">
+    <!-- Top bar -->
+    <header class="topbar">
+      <span class="topbar-title">EVT-Embroidery Vector Tool</span>
+      <div class="topbar-divider"></div>
+      <button class="topbar-button" id="uploadButton" type="button" title="Upload image">
+        <i data-icon="upload" class="icon-sm"></i>
+        <span>Upload Image</span>
+      </button>
+    </header>
+
+    <main class="main">
+      <!-- Canvas area (left) -->
+      <section class="canvas-area">
+        <div class="viewport-wrap canvas-grid" id="viewport-container">
+          <input accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" class="hidden" id="imageUpload" type="file" />
+
+          <!-- Empty state -->
+          <div class="empty-state" id="emptyState">
+            <div class="empty-card" id="emptyCard">
+              <i data-icon="image"></i>
+              <h3>Drop an image here</h3>
+              <p>or click to choose a file. You can also paste an image (Ctrl/Cmd + V).<br>PNG or JPG exported from your Illustrator template.</p>
+            </div>
+          </div>
+
+          <!-- Zoom controls (same layout as VSPT) -->
+          <div class="zoom-overlay">
+            <div class="zoom-overlay-inner">
+              <div class="zoom-panel">
+                <button class="zoom-btn" type="button" id="zoomIn" title="Zoom in"><i data-icon="plus"></i></button>
+                <div class="zoom-sep"></div>
+                <button class="zoom-btn" type="button" id="zoomOut" title="Zoom out"><i data-icon="minus"></i></button>
+              </div>
+              <button class="zoom-reset" type="button" id="zoomReset" title="Fit to view">
+                <i data-icon="focus" class="icon-sm"></i>
+                <span id="zoomLevel">100%</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Reference image (same behaviour as VSPT) -->
+          <div id="reference-image-holder">
+            <img alt="Reference" class="hidden ref-image-default" id="refImg" src="" />
+          </div>
+
+          <!-- Artwork: all layers share one coordinate system in pt (1 pt = 1/72 in) -->
+          <div id="sketch-holder">
+            <div class="layer-stack" id="layerStack">
+              <canvas id="sourceCanvas" width="1" height="1"></canvas>
+              <!-- Later steps add: colour preview, problem highlights, vector SVG -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom status bar -->
+        <div class="statusbar">
+          <div class="status-left">
+            <div class="status-ready">
+              <span class="status-dot" id="statusDot"></span>
+              <span id="statusText">Engine Ready</span>
+            </div>
+            <span class="mono" id="statusPpi">Precision: - PPI</span>
+            <span class="mono" id="statusSize">No image loaded</span>
+            <span class="mono" id="statusPxPerMm"></span>
+          </div>
+          <span class="mono">v0.1.0-step1</span>
+        </div>
+      </section>
+
+      <!-- Sidebar (right) -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <div class="sidebar-header-row">
+            <div class="sidebar-header-icon"><i data-icon="tune" class="icon-lg"></i></div>
+            <div>
+              <h3>Parameters</h3>
+              <p>Active Workspace</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="sidebar-scroll sidebar-scroll-container">
+          <!-- Image size -->
+          <section>
+            <div class="section-heading">
+              <i data-icon="ruler" class="text-primary"></i>
+              <span class="section-label">Image Size</span>
+              <span class="dot-radius-help" aria-label="Image size help">
+                <i data-icon="help"></i>
+                <span class="dot-radius-help-tooltip">
+                  The real size is read from the image file. If the file does not record a resolution, 72 ppi is used
+                  (1 pixel = 1 pt, the same as VSPT).<br><br>
+                  Size it in your Illustrator template and export at 300 ppi for sharper edges. Change PPI or Width only
+                  if the size shown here does not match your template.
+                </span>
+              </span>
+            </div>
+            <div class="panel-card stack-lg">
+              <div class="size-readout">
+                <div class="size-box">
+                  <div class="label">Width</div>
+                  <div class="value" id="sizeWidth">-</div>
+                </div>
+                <div class="size-box">
+                  <div class="label">Height</div>
+                  <div class="value" id="sizeHeight">-</div>
+                </div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="ppiMode">Resolution</label>
+                  <div class="row-inline">
+                    <select class="select select-sm" id="ppiMode">
+                      <option value="auto">Auto</option>
+                      <option value="72">72</option>
+                      <option value="150">150</option>
+                      <option value="300">300</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                    <input class="standardized-input" id="ppiCustom" type="number" min="10" max="2400" step="1" value="72" />
+                    <span class="unit">ppi</span>
+                  </div>
+                </div>
+                <div class="hint" id="ppiSourceText">Load an image to read its resolution.</div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="widthMm">Set Width</label>
+                  <div class="row-inline">
+                    <input class="standardized-input wide" id="widthMm" type="number" min="1" max="5000" step="0.1" value="" placeholder="-" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <div class="hint">Only for images without a real size (screenshots, web images). Height follows the aspect ratio.</div>
+              </div>
+
+              <div id="resolutionBadge" class="badge badge-neutral"><span class="badge-dot"></span><span>No image loaded</span></div>
+            </div>
+          </section>
+
+          <!-- Display -->
+          <section>
+            <div class="section-heading">
+              <i data-icon="eye" class="text-primary"></i>
+              <span class="section-label">Display</span>
+            </div>
+            <div class="panel-card stack-lg">
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="originalOpacity">Original Image</label>
+                  <span class="unit" id="originalOpacityVal">100%</span>
+                </div>
+                <input class="w-full" id="originalOpacity" type="range" min="0" max="1" step="0.01" value="1" />
+              </div>
+            </div>
+          </section>
+
+          <!-- Canvas background / reference image (same as VSPT) -->
+          <section>
+            <div class="section-heading">
+              <i data-icon="image" class="text-primary"></i>
+              <span class="section-label">Canvas Background</span>
+            </div>
+            <div class="panel-card stack-lg">
+              <div class="stack-sm">
+                <label class="small-section-label">Reference Image</label>
+                <button class="secondary-action-button" type="button" id="refUploadButton">
+                  <i data-icon="image" class="icon-sm"></i>
+                  Upload Background
+                </button>
+                <input accept="image/*" class="hidden" id="refImageUpload" type="file" />
+              </div>
+              <div class="row">
+                <label class="toggle-label" for="showRefToggle">Show Reference</label>
+                <input checked class="checkbox" id="showRefToggle" type="checkbox" />
+              </div>
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label">Opacity</label>
+                  <span class="unit" id="refOpacityVal">40%</span>
+                </div>
+                <input id="refOpacity" max="1" min="0" step="0.01" type="range" value="0.4" />
+              </div>
+              <div class="pad-top-sm stack-lg" style="border-top:1px solid #f1f4f6">
+                <div class="stack-sm">
+                  <div class="row">
+                    <label class="small-section-label">X Position</label>
+                    <div class="row-inline">
+                      <input class="standardized-input" id="refPosX" max="2000" min="-2000" step="1" type="number" value="0" />
+                      <span class="unit">px</span>
+                    </div>
+                  </div>
+                  <input id="refPosX_slider" max="2000" min="-2000" step="1" type="range" value="0" />
+                </div>
+                <div class="stack-sm">
+                  <div class="row">
+                    <label class="small-section-label">Y Position</label>
+                    <div class="row-inline">
+                      <input class="standardized-input" id="refPosY" max="2000" min="-2000" step="1" type="number" value="0" />
+                      <span class="unit">px</span>
+                    </div>
+                  </div>
+                  <input id="refPosY_slider" max="2000" min="-2000" step="1" type="range" value="0" />
+                </div>
+                <div class="stack-sm">
+                  <div class="row">
+                    <label class="small-section-label">Scale</label>
+                    <div class="row-inline">
+                      <input class="standardized-input" id="refScale" max="5.0" min="0.1" step="0.01" type="number" value="1.00" />
+                      <span class="unit">x</span>
+                    </div>
+                  </div>
+                  <input id="refScale_slider" max="5.0" min="0.1" step="0.01" type="range" value="1.00" />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Upcoming steps (placeholders so the final layout is visible) -->
+          <section class="upcoming">
+            <div class="section-heading">
+              <i data-icon="palette" class="text-primary"></i>
+              <span class="section-label">Colors</span>
+              <span class="step-tag">Step 2</span>
+            </div>
+            <div class="panel-card"><p class="hint">Color histogram, palette (merge, delete, lock, eyedropper) and light/dark levels.</p></div>
+          </section>
+          <section class="upcoming">
+            <div class="section-heading">
+              <i data-icon="sparkle" class="text-primary"></i>
+              <span class="section-label">Cleanup</span>
+              <span class="step-tag">Step 3</span>
+            </div>
+            <div class="panel-card"><p class="hint">Merge areas too small or too thin to stitch (mm). Problem areas are marked red.</p></div>
+          </section>
+          <section class="upcoming">
+            <div class="section-heading">
+              <i data-icon="line" class="text-primary"></i>
+              <span class="section-label">Lines</span>
+              <span class="step-tag">Step 5</span>
+            </div>
+            <div class="panel-card"><p class="hint">Thin shapes become real lines: run stitch or satin column.</p></div>
+          </section>
+          <section class="upcoming">
+            <div class="section-heading">
+              <i data-icon="needle" class="text-primary"></i>
+              <span class="section-label">Embroidery</span>
+              <span class="step-tag">Step 6</span>
+            </div>
+            <div class="panel-card"><p class="hint">Fabric color (not stitched), knockout or stack, overlap between areas.</p></div>
+          </section>
+        </div>
+
+        <!-- Sidebar footer (same as VSPT) -->
+        <div class="sidebar-footer">
+          <button class="primary-button" type="button" id="saveSvgButton" disabled title="Available from step 4">
+            <i data-icon="download" class="icon-sm"></i>
+            Save SVG
+          </button>
+          <div class="footer-grid">
+            <button class="footer-button" type="button" id="saveSettingsButton"><i data-icon="save" class="icon-sm"></i>Save</button>
+            <button class="footer-button" type="button" id="loadSettingsButton"><i data-icon="folder" class="icon-sm"></i>Load</button>
+            <input id="loadSettingsFile" class="hidden" type="file" accept="application/json,.json" />
+          </div>
+          <p class="footer-note">Ready for Embroidery</p>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="js/icons.js"></script>
+  <script src="js/image-info.js"></script>
+  <script src="js/viewport.js"></script>
+  <script src="js/app.js"></script>
+</body>
+
+</html>

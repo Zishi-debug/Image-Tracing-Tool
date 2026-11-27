@@ -1,0 +1,62 @@
+# EVT – Embroidery Vector Tool
+
+把草图、插画、照片和纹样转换成干净的刺绣用矢量文件（SVG，可在 Illustrator 中打开）。
+界面风格与 VSPT 保持一致。
+
+当前进度：**第 1 步（界面框架）**：图片导入、真实尺寸识别、画布缩放、参考图、保存/载入设置。
+
+---
+
+## 在 VS Code 里运行
+
+不需要安装 Node、npm 或任何依赖，和 VSPT 一样是纯 HTML + JavaScript。
+
+1. 用 VS Code 打开这个文件夹（File → Open Folder）。
+2. 安装扩展 **Live Server**（作者 Ritwick Dey）。
+3. 右键 `index.html` → **Open with Live Server**。
+4. 修改代码并保存，浏览器会自动刷新。
+
+> 也可以直接双击 `dist/EVT.html` 打开，它是打包好的单文件版本。
+
+## 部署到 GitHub Pages（和 VSPT 一样）
+
+1. 在 GitHub 新建仓库，把这个文件夹里的所有文件上传（或用 VS Code 左侧的“源代码管理”提交并推送）。
+2. 仓库页面 → **Settings → Pages**：
+   - Source：**Deploy from a branch**
+   - Branch：**main**，文件夹：**/ (root)**
+   - 点 **Save**
+3. 一两分钟后访问 `https://<你的用户名>.github.io/<仓库名>/`
+
+以后每次推送到 `main`，网页会自动更新。
+
+## 给同事离线使用：单文件版
+
+`dist/EVT.html` 把所有 CSS 和 JS 合并成了一个文件，双击就能在浏览器里打开，不需要网络。
+
+改完代码后重新生成单文件版（需要电脑上装有 Node.js；如果没有，可以跳过这一步，网页版不受影响）：
+
+```
+node tools/build.js
+```
+
+## 文件结构
+
+```
+index.html          页面结构（布局沿用 VSPT）
+style.css           与 VSPT 完全相同的样式文件，便于统一管理
+ui.css              EVT 新增的样式（替代 VSPT 中通过 CDN 加载的 Tailwind，使工具可以离线使用）
+js/icons.js         内嵌的 SVG 图标（替代在线加载的 Material Symbols 字体）
+js/image-info.js    从 PNG / JPG 文件中读取分辨率（ppi）
+js/viewport.js      画布平移和缩放（沿用 VSPT 的交互）
+js/app.js           界面逻辑：图片导入、尺寸、参考图、保存/载入
+tools/build.js      生成单文件版 dist/EVT.html
+docs/analysis.md    需求与方案分析
+samples/            测试图片
+```
+
+## 尺寸约定
+
+- 默认从图片文件读取分辨率（Illustrator 导出时写入的 ppi）；读不到时按 **72 ppi**，与 VSPT 相同。
+- 画布 100% 缩放 = 72 ppi 下的真实大小（1 pt = 1 屏幕像素），与 VSPT 和 Illustrator 一致。
+- 建议在 Illustrator 导出时选 **300 ppi**：真实尺寸不变，边缘更精确。
+- 之后导出的 SVG 使用 pt 坐标，并把宽高写成 mm，保证在 Illustrator 中尺寸正确。
