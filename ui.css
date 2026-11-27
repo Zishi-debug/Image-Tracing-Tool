@@ -258,3 +258,8 @@ img, svg, canvas { display: block; }
 .loupe-info { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; font-weight: 600; color: #0f172a;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .loupe-swatch { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(15, 23, 42, 0.2); background: #fff; flex-shrink: 0; }
+
+/* ---------- Step 3: Cleanup ---------- */
+.palette-actions.two { grid-template-columns: 1fr 1fr; }
+#problemCanvas { image-rendering: pixelated; pointer-events: none; }
+.keeping #viewport-container, .keeping #viewport-container:active { cursor: copy; }

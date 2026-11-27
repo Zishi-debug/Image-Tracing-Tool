@@ -14,6 +14,7 @@
   // ---------------------------------------------------------------------------
   function workerMain() {
     const C = self.EVT.color;
+    const CL = self.EVT.cleanup;
     let source = null; // { rgba, width, height, pxPerMm }
     let cache = {};
 
@@ -106,17 +107,8 @@
       return items;
     }
 
-    function run(msg) {
-      const p = msg.params;
-      const t0 = now();
-      const working = getWorking(p);
-      const t1 = now();
-      const smoothed = getSmoothed(p, working);
-      const t2 = now();
+    function computeColors(p, working, smoothed, ringWalk) {
       const { width: w, height: h } = working;
-      // how far to look across an edge for the calm area on each side (the width of a blurred edge)
-      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * working.textureSigmaPx) + 3));
-
       let paletteLab, lockedFlags, labels, thresholds = null;
       if (p.mode === "tones") {
         const hist = smoothed.lHistAll;
@@ -164,6 +156,39 @@
           paletteLab = paletteLab.map((c, j) => (lockedFlags[j] ? c : means[j]));
         }
       }
+      return { labels, paletteLab, lockedFlags, thresholds };
+    }
+
+    function run(msg) {
+      const p = msg.params;
+      const t0 = now();
+      const working = getWorking(p);
+      const t1 = now();
+      const smoothed = getSmoothed(p, working);
+      const t2 = now();
+      const { width: w, height: h } = working;
+      // how far to look across an edge for the calm area on each side (the width of a blurred edge)
+      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * working.textureSigmaPx) + 3));
+
+      // Stage 3: colors (cached; changing only cleanup settings does not repeat it)
+      const colorKey = smoothed.key + "|" + JSON.stringify({
+        mode: p.mode, colorCount: p.colorCount, similarity: p.similarity,
+        locked: p.lockedColors, palette: p.palette, tones: p.tones,
+      });
+      let stage3 = cache.colors && cache.colors.key === colorKey ? cache.colors : null;
+      if (!stage3) {
+        stage3 = computeColors(p, working, smoothed, ringWalk);
+        stage3.key = colorKey;
+        cache.colors = stage3;
+      }
+      const t25 = now();
+
+      // Stage 4: cleanup (small and thin areas)
+      const cleanupParams = p.cleanup || { enabled: false };
+      const cleaned = CL.cleanup(stage3.labels, w, h, working.pxPerMm, stage3.paletteLab, cleanupParams);
+      // never hand the cached array to the main thread (transferring it would empty the cache)
+      const labels = cleaned.labels === stage3.labels ? Uint8Array.from(cleaned.labels) : cleaned.labels;
+      const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags, thresholds = stage3.thresholds;
       const t3 = now();
 
       const areas = C.labelAreas(labels, paletteLab.length);
@@ -189,9 +214,11 @@
           palette,
           thresholds,
           histogram: { counts: hist.counts, colors: hist.colors },
-          timings: { resize: t1 - t0, smooth: t2 - t1, colors: t3 - t2, total: now() - t0 },
+          problems: cleaned.problems.buffer,
+          cleanupStats: cleaned.stats,
+          timings: { resize: t1 - t0, smooth: t2 - t1, colors: t25 - t2, cleanup: t3 - t25, total: now() - t0 },
         },
-        [labels.buffer]
+        [labels.buffer, cleaned.problems.buffer]
       );
     }
 

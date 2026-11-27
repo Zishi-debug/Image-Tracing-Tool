@@ -1036,6 +1036,11 @@ img, svg, canvas { display: block; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .loupe-swatch { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(15, 23, 42, 0.2); background: #fff; flex-shrink: 0; }
 
+/* ---------- Step 3: Cleanup ---------- */
+.palette-actions.two { grid-template-columns: 1fr 1fr; }
+#problemCanvas { image-rendering: pixelated; pointer-events: none; }
+.keeping #viewport-container, .keeping #viewport-container:active { cursor: copy; }
+
 </style>
 </head>
 
@@ -1107,7 +1112,8 @@ img, svg, canvas { display: block; }
             <div class="layer-stack" id="layerStack">
               <canvas id="sourceCanvas" width="1" height="1"></canvas>
               <canvas id="colorCanvas" width="1" height="1" class="hidden"></canvas>
-              <!-- Later steps add: problem highlights, vector SVG -->
+              <canvas id="problemCanvas" width="1" height="1" class="hidden"></canvas>
+              <!-- Later steps add: vector SVG -->
             </div>
           </div>
         </div>
@@ -1123,7 +1129,7 @@ img, svg, canvas { display: block; }
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.2.1-step2</span>
+          <span class="mono">v0.3.0-step3</span>
         </div>
       </section>
 
@@ -1399,14 +1405,69 @@ img, svg, canvas { display: block; }
             </div>
           </section>
 
-          <section class="upcoming">
+          <!-- Cleanup (step 3) -->
+          <section id="cleanupSection">
             <div class="section-heading">
               <i data-icon="sparkle" class="text-primary"></i>
               <span class="section-label">Cleanup</span>
-              <span class="step-tag">Step 3</span>
+              <span class="dot-radius-help" aria-label="Cleanup help">
+                <i data-icon="help"></i>
+                <span class="dot-radius-help-tooltip">
+                  Removes what cannot be stitched, measured in real size:<br><br>
+                  <b>Min Area</b>: smaller areas are merged into the neighbour they share the longest border with.<br>
+                  <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br><br>
+                  <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br><br>
+                  Show in Red: red = too small, orange = too thin.
+                </span>
+              </span>
             </div>
-            <div class="panel-card"><p class="hint">Merge areas too small or too thin to stitch (mm). Problem areas are marked red.</p></div>
+            <div class="panel-card stack-lg">
+              <div class="row">
+                <label class="toggle-label" for="cleanupEnabled">Clean Up</label>
+                <input checked class="checkbox" id="cleanupEnabled" type="checkbox" />
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="minArea">Min Area</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="minArea" type="number" min="0" max="50" step="0.5" value="2" />
+                    <span class="unit">mm²</span>
+                  </div>
+                </div>
+                <input id="minArea_slider" type="range" min="0" max="50" step="0.5" value="2" />
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="minWidth">Min Width</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="minWidth" type="number" min="0" max="5" step="0.1" value="0.5" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="minWidth_slider" type="range" min="0" max="5" step="0.1" value="0.5" />
+              </div>
+
+              <div class="row">
+                <label class="toggle-label" for="cleanupHighlight">Show in Red</label>
+                <input class="checkbox" id="cleanupHighlight" type="checkbox" />
+              </div>
+              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin).</div>
+
+              <div class="palette-actions two">
+                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click an area on the image to always keep it">
+                  <i data-icon="lock" class="icon-sm"></i>Keep Area
+                </button>
+                <button type="button" class="secondary-action-button compact" id="clearKeptButton" title="Forget all kept areas" disabled>
+                  <i data-icon="close" class="icon-sm"></i><span id="clearKeptText">Clear Kept</span>
+                </button>
+              </div>
+
+              <div class="hint mono" id="cleanupStatus"></div>
+            </div>
           </section>
+
           <section class="upcoming">
             <div class="section-heading">
               <i data-icon="line" class="text-primary"></i>
@@ -2553,6 +2614,325 @@ img, svg, canvas { display: block; }
 
 </script>
   <script>
+// js/pipeline/cleanup.js
+// pipeline/cleanup.js
+// Step 3: remove areas that are too small or too thin to stitch.
+//
+// Works on the label map from step 2 (one color index per pixel):
+//   1. thin parts: anything narrower than "Min Width" (a morphological opening: spikes, necks,
+//      thin slivers along edges) is given to the neighbouring color it touches
+//   2. small areas: every connected area smaller than "Min Area" is merged into the neighbour
+//      it shares the longest border with (smallest first, repeated until none are left)
+//   Areas the user marked to keep (a click on the image) are never changed.
+//
+// Returns the cleaned labels plus a mask of what was (or, when cleanup is off, would be) changed:
+//   1 = too thin, 2 = too small.
+
+(self.EVTModules = self.EVTModules || []).push(function cleanupModule(EVT) {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // Connected areas (4-connected: diagonal touching does not join two areas)
+  // ---------------------------------------------------------------------------
+  function connectedRegions(labels, w, h) {
+    const n = w * h;
+    const region = new Int32Array(n).fill(-1);
+    const areas = [];
+    const regionLabel = [];
+    const stack = new Int32Array(n);
+    let count = 0;
+    for (let s = 0; s < n; s++) {
+      if (region[s] >= 0) continue;
+      const lab = labels[s];
+      let top = 0, area = 0;
+      stack[top++] = s;
+      region[s] = count;
+      while (top > 0) {
+        const p = stack[--top];
+        area++;
+        const x = p % w;
+        if (x > 0 && region[p - 1] < 0 && labels[p - 1] === lab) { region[p - 1] = count; stack[top++] = p - 1; }
+        if (x < w - 1 && region[p + 1] < 0 && labels[p + 1] === lab) { region[p + 1] = count; stack[top++] = p + 1; }
+        if (p >= w && region[p - w] < 0 && labels[p - w] === lab) { region[p - w] = count; stack[top++] = p - w; }
+        if (p < n - w && region[p + w] < 0 && labels[p + w] === lab) { region[p + w] = count; stack[top++] = p + w; }
+      }
+      areas.push(area);
+      regionLabel.push(lab);
+      count++;
+    }
+    return { region, areas, regionLabel, count };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chamfer distance transforms (fast, close to Euclidean)
+  // ---------------------------------------------------------------------------
+  const D1 = 1, D2 = Math.SQRT2;
+
+  // Distance from every pixel to the nearest pixel of a DIFFERENT color.
+  // The image border does not count as an edge (areas touching the border are not eroded there).
+  function distanceToOtherColor(labels, w, h) {
+    const n = w * h;
+    const d = new Float32Array(n).fill(1e9);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x, c = labels[i];
+        if ((x > 0 && labels[i - 1] !== c) || (x < w - 1 && labels[i + 1] !== c) ||
+            (y > 0 && labels[i - w] !== c) || (y < h - 1 && labels[i + w] !== c)) d[i] = 0.5;
+      }
+    }
+    chamfer(d, null, w, h);
+    return d;
+  }
+
+  // Two-pass chamfer. If `seed` (Int32Array) is given, the index of the nearest seed pixel is carried along.
+  function chamfer(d, seed, w, h) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let v = d[i], s = seed ? seed[i] : 0;
+        if (x > 0 && d[i - 1] + D1 < v) { v = d[i - 1] + D1; if (seed) s = seed[i - 1]; }
+        if (y > 0) {
+          if (d[i - w] + D1 < v) { v = d[i - w] + D1; if (seed) s = seed[i - w]; }
+          if (x > 0 && d[i - w - 1] + D2 < v) { v = d[i - w - 1] + D2; if (seed) s = seed[i - w - 1]; }
+          if (x < w - 1 && d[i - w + 1] + D2 < v) { v = d[i - w + 1] + D2; if (seed) s = seed[i - w + 1]; }
+        }
+        d[i] = v; if (seed) seed[i] = s;
+      }
+    }
+    for (let y = h - 1; y >= 0; y--) {
+      for (let x = w - 1; x >= 0; x--) {
+        const i = y * w + x;
+        let v = d[i], s = seed ? seed[i] : 0;
+        if (x < w - 1 && d[i + 1] + D1 < v) { v = d[i + 1] + D1; if (seed) s = seed[i + 1]; }
+        if (y < h - 1) {
+          if (d[i + w] + D1 < v) { v = d[i + w] + D1; if (seed) s = seed[i + w]; }
+          if (x < w - 1 && d[i + w + 1] + D2 < v) { v = d[i + w + 1] + D2; if (seed) s = seed[i + w + 1]; }
+          if (x > 0 && d[i + w - 1] + D2 < v) { v = d[i + w - 1] + D2; if (seed) s = seed[i + w - 1]; }
+        }
+        d[i] = v; if (seed) seed[i] = s;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1. Thin parts (opening with radius r): which pixels belong to parts narrower than 2r?
+  // ---------------------------------------------------------------------------
+  function findThinPixels(labels, w, h, r, keep) {
+    const n = w * h;
+    const thin = new Uint8Array(n);
+    if (!(r >= 0.75)) return thin;
+    const dist = distanceToOtherColor(labels, w, h);
+    // erosion: pixels deeper than r inside their area
+    const d2 = new Float32Array(n).fill(1e9);
+    const seed = new Int32Array(n).fill(-1);
+    for (let i = 0; i < n; i++) if (dist[i] > r) { d2[i] = 0; seed[i] = i; }
+    // dilation back by r: a pixel is "thick enough" if an eroded pixel of its own color is within r
+    chamfer(d2, seed, w, h);
+    for (let i = 0; i < n; i++) {
+      if (keep && keep[i]) continue;
+      const ok = seed[i] >= 0 && d2[i] <= r + 0.5 && labels[seed[i]] === labels[i];
+      if (!ok) thin[i] = 1;
+    }
+    return thin;
+  }
+
+  // Give thin pixels the color of the neighbouring area they touch (layer by layer from the outside).
+  // A thin pixel that only touches its own color (e.g. the base of a spike) keeps its color.
+  function reassignThin(labels, thin, w, h, k) {
+    const out = Uint8Array.from(labels);
+    const pending = Uint8Array.from(thin);
+    const counts = new Int32Array(k);
+    let changed = true, guard = 0;
+    while (changed && guard++ < 200) {
+      changed = false;
+      const updates = [];
+      for (let i = 0; i < pending.length; i++) {
+        if (!pending[i]) continue;
+        const x = i % w, own = labels[i];
+        counts.fill(0);
+        let any = false;
+        const look = (q) => {
+          if (pending[q]) return;
+          const c = out[q];
+          if (c !== own) { counts[c]++; any = true; }
+        };
+        if (x > 0) look(i - 1);
+        if (x < w - 1) look(i + 1);
+        if (i >= w) look(i - w);
+        if (i < pending.length - w) look(i + w);
+        if (!any) continue;
+        let best = -1, bc = 0;
+        for (let j = 0; j < k; j++) if (counts[j] > bc) { bc = counts[j]; best = j; }
+        updates.push(i, best);
+      }
+      for (let u = 0; u < updates.length; u += 2) {
+        out[updates[u]] = updates[u + 1];
+        pending[updates[u]] = 0;
+        changed = true;
+      }
+    }
+    return out; // pixels still pending keep their own color
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. Small areas: merge into the neighbour with the longest shared border
+  // ---------------------------------------------------------------------------
+  function mergeSmallRegions(labels, w, h, minAreaPx, keepRegion, palette) {
+    const { region, areas, regionLabel, count } = connectedRegions(labels, w, h);
+    const parent = new Int32Array(count);
+    for (let i = 0; i < count; i++) parent[i] = i;
+    const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+    const area = areas.slice();
+    const lab = regionLabel.slice();
+    const protectedR = new Uint8Array(count);
+    if (keepRegion) keepRegion.forEach((r) => { if (r >= 0 && r < count) protectedR[r] = 1; });
+
+    // adjacency: neighbour -> shared border length
+    const adj = new Array(count);
+    for (let i = 0; i < count; i++) adj[i] = new Map();
+    const n = w * h;
+    for (let i = 0; i < n; i++) {
+      const a = region[i];
+      const x = i % w;
+      if (x < w - 1) { const b = region[i + 1]; if (b !== a) { adj[a].set(b, (adj[a].get(b) || 0) + 1); adj[b].set(a, (adj[b].get(a) || 0) + 1); } }
+      if (i < n - w) { const b = region[i + w]; if (b !== a) { adj[a].set(b, (adj[a].get(b) || 0) + 1); adj[b].set(a, (adj[b].get(a) || 0) + 1); } }
+    }
+
+    // min-heap by area
+    const heap = [];
+    const push = (r) => {
+      heap.push(r);
+      let c = heap.length - 1;
+      while (c > 0) { const p = (c - 1) >> 1; if (area[heap[p]] <= area[heap[c]]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; }
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        heap[0] = last;
+        let c = 0;
+        for (;;) {
+          const l = 2 * c + 1, r = l + 1;
+          let m = c;
+          if (l < heap.length && area[heap[l]] < area[heap[m]]) m = l;
+          if (r < heap.length && area[heap[r]] < area[heap[m]]) m = r;
+          if (m === c) break;
+          [heap[m], heap[c]] = [heap[c], heap[m]]; c = m;
+        }
+      }
+      return top;
+    };
+    for (let r = 0; r < count; r++) if (area[r] < minAreaPx && !protectedR[r]) push(r);
+
+    const colorDist = (a, b) => {
+      if (!palette) return 0;
+      const p = palette[a], q = palette[b];
+      return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    };
+
+    let merges = 0;
+    while (heap.length) {
+      const r = pop();
+      if (find(r) !== r || area[r] >= minAreaPx || protectedR[r]) continue;
+      // best neighbour: longest shared border, then most similar color
+      let best = -1, bestLen = -1, bestDist = Infinity;
+      for (const [nb0, len] of adj[r]) {
+        const nb = find(nb0);
+        if (nb === r) continue;
+        const d = colorDist(lab[r], lab[nb]);
+        if (len > bestLen || (len === bestLen && d < bestDist)) { best = nb; bestLen = len; bestDist = d; }
+      }
+      if (best < 0) continue;
+      // merge r into best (best keeps its color)
+      parent[r] = best;
+      area[best] += area[r];
+      if (protectedR[r]) protectedR[best] = 1;
+      for (const [nb0, len] of adj[r]) {
+        const nb = find(nb0);
+        if (nb === best) { adj[best].delete(r); continue; }
+        adj[best].set(nb, (adj[best].get(nb) || 0) + len);
+        adj[nb].delete(r);
+        adj[nb].set(best, (adj[nb].get(best) || 0) + len);
+      }
+      adj[best].delete(r);
+      adj[r] = new Map();
+      merges++;
+      if (area[best] < minAreaPx && !protectedR[best]) push(best);
+    }
+
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = lab[find(region[i])];
+    return { labels: out, regionsBefore: count, merges };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Full cleanup
+  //   params: { enabled, minAreaMm2, minWidthMm, keepPoints: [{u, v}] }
+  // ---------------------------------------------------------------------------
+  function cleanup(labels, w, h, pxPerMm, palette, params) {
+    const k = palette.length;
+    const minAreaPx = Math.max(0, params.minAreaMm2 || 0) * pxPerMm * pxPerMm;
+    const r = (Math.max(0, params.minWidthMm || 0) / 2) * pxPerMm;
+
+    // Areas the user wants to keep: the whole connected area under each clicked point
+    const before = connectedRegions(labels, w, h);
+    const keep = new Uint8Array(w * h);
+    const keepRegions = new Set();
+    (params.keepPoints || []).forEach((pt) => {
+      const x = Math.min(w - 1, Math.max(0, Math.round(pt.u * w)));
+      const y = Math.min(h - 1, Math.max(0, Math.round(pt.v * h)));
+      keepRegions.add(before.region[y * w + x]);
+    });
+    if (keepRegions.size) for (let i = 0; i < keep.length; i++) if (keepRegions.has(before.region[i])) keep[i] = 1;
+
+    // What is wrong (computed on the original labels, used for the red marks)
+    const problems = new Uint8Array(w * h);
+    const thin = findThinPixels(labels, w, h, r, keep);
+    for (let i = 0; i < thin.length; i++) if (thin[i]) problems[i] = 1;
+    let smallCount = 0;
+    if (minAreaPx > 0) {
+      const small = new Uint8Array(before.count);
+      for (let j = 0; j < before.count; j++) {
+        if (before.areas[j] < minAreaPx && !keepRegions.has(j)) { small[j] = 1; smallCount++; }
+      }
+      for (let i = 0; i < problems.length; i++) if (small[before.region[i]]) problems[i] = 2;
+    }
+
+    let out = labels;
+    let stats = { regionsBefore: before.count, regionsAfter: before.count, smallAreas: smallCount, changedPixels: 0 };
+    if (params.enabled) {
+      // 1) thin parts
+      if (r >= 0.75) out = reassignThin(labels, thin, w, h, k);
+      // 2) small areas (after thinning, which can leave new small pieces). Kept areas are found again
+      //    on the thinned labels: they were not changed, so the clicked points still sit inside them.
+      if (minAreaPx > 0) {
+        const mid = connectedRegions(out, w, h);
+        const keepMid = new Set();
+        (params.keepPoints || []).forEach((pt) => {
+          const x = Math.min(w - 1, Math.max(0, Math.round(pt.u * w)));
+          const y = Math.min(h - 1, Math.max(0, Math.round(pt.v * h)));
+          keepMid.add(mid.region[y * w + x]);
+        });
+        out = mergeSmallRegions(out, w, h, minAreaPx, [...keepMid], palette).labels;
+      }
+      const after = connectedRegions(out, w, h);
+      let changed = 0;
+      for (let i = 0; i < out.length; i++) if (out[i] !== labels[i]) { changed++; if (!problems[i]) problems[i] = 2; }
+      stats = { regionsBefore: before.count, regionsAfter: after.count, smallAreas: smallCount, changedPixels: changed };
+    }
+    // smallest remaining area (mm²), for the summary
+    const final = params.enabled ? connectedRegions(out, w, h) : before;
+    let smallest = Infinity;
+    for (const a of final.areas) smallest = Math.min(smallest, a);
+    stats.smallestAreaMm2 = smallest / (pxPerMm * pxPerMm);
+    stats.totalPixels = w * h;
+    return { labels: out, problems, stats };
+  }
+
+  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, cleanup };
+});
+
+</script>
+  <script>
 // js/worker.js
 // worker.js
 // Runs the heavy image processing in a background thread so the page never freezes.
@@ -2570,6 +2950,7 @@ img, svg, canvas { display: block; }
   // ---------------------------------------------------------------------------
   function workerMain() {
     const C = self.EVT.color;
+    const CL = self.EVT.cleanup;
     let source = null; // { rgba, width, height, pxPerMm }
     let cache = {};
 
@@ -2662,17 +3043,8 @@ img, svg, canvas { display: block; }
       return items;
     }
 
-    function run(msg) {
-      const p = msg.params;
-      const t0 = now();
-      const working = getWorking(p);
-      const t1 = now();
-      const smoothed = getSmoothed(p, working);
-      const t2 = now();
+    function computeColors(p, working, smoothed, ringWalk) {
       const { width: w, height: h } = working;
-      // how far to look across an edge for the calm area on each side (the width of a blurred edge)
-      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * working.textureSigmaPx) + 3));
-
       let paletteLab, lockedFlags, labels, thresholds = null;
       if (p.mode === "tones") {
         const hist = smoothed.lHistAll;
@@ -2720,6 +3092,39 @@ img, svg, canvas { display: block; }
           paletteLab = paletteLab.map((c, j) => (lockedFlags[j] ? c : means[j]));
         }
       }
+      return { labels, paletteLab, lockedFlags, thresholds };
+    }
+
+    function run(msg) {
+      const p = msg.params;
+      const t0 = now();
+      const working = getWorking(p);
+      const t1 = now();
+      const smoothed = getSmoothed(p, working);
+      const t2 = now();
+      const { width: w, height: h } = working;
+      // how far to look across an edge for the calm area on each side (the width of a blurred edge)
+      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * working.textureSigmaPx) + 3));
+
+      // Stage 3: colors (cached; changing only cleanup settings does not repeat it)
+      const colorKey = smoothed.key + "|" + JSON.stringify({
+        mode: p.mode, colorCount: p.colorCount, similarity: p.similarity,
+        locked: p.lockedColors, palette: p.palette, tones: p.tones,
+      });
+      let stage3 = cache.colors && cache.colors.key === colorKey ? cache.colors : null;
+      if (!stage3) {
+        stage3 = computeColors(p, working, smoothed, ringWalk);
+        stage3.key = colorKey;
+        cache.colors = stage3;
+      }
+      const t25 = now();
+
+      // Stage 4: cleanup (small and thin areas)
+      const cleanupParams = p.cleanup || { enabled: false };
+      const cleaned = CL.cleanup(stage3.labels, w, h, working.pxPerMm, stage3.paletteLab, cleanupParams);
+      // never hand the cached array to the main thread (transferring it would empty the cache)
+      const labels = cleaned.labels === stage3.labels ? Uint8Array.from(cleaned.labels) : cleaned.labels;
+      const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags, thresholds = stage3.thresholds;
       const t3 = now();
 
       const areas = C.labelAreas(labels, paletteLab.length);
@@ -2745,9 +3150,11 @@ img, svg, canvas { display: block; }
           palette,
           thresholds,
           histogram: { counts: hist.counts, colors: hist.colors },
-          timings: { resize: t1 - t0, smooth: t2 - t1, colors: t3 - t2, total: now() - t0 },
+          problems: cleaned.problems.buffer,
+          cleanupStats: cleaned.stats,
+          timings: { resize: t1 - t0, smooth: t2 - t1, colors: t25 - t2, cleanup: t3 - t25, total: now() - t0 },
         },
-        [labels.buffer]
+        [labels.buffer, cleaned.problems.buffer]
       );
     }
 
@@ -2901,10 +3308,14 @@ img, svg, canvas { display: block; }
       selected: new Set(),
       hover: -1,
       picking: false,
+      keepPicking: false,
+      problems: null, // Uint8Array: 1 = too thin, 2 = too small
+      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, keepPoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
     const colorCanvas = $("colorCanvas");
+    const problemCanvas = $("problemCanvas");
     const histCanvas = $("histogramCanvas");
 
     // -------------------------------------------------------------------------
@@ -2926,6 +3337,12 @@ img, svg, canvas { display: block; }
         lockedColors: s.lockedColors.map((c) => c.lab),
         palette: s.manualPalette,
         tones: { levels: s.toneCount, thresholds: s.thresholds },
+        cleanup: {
+          enabled: s.cleanup.enabled,
+          minAreaMm2: s.cleanup.minAreaMm2,
+          minWidthMm: s.cleanup.minWidthMm,
+          keepPoints: s.cleanup.keepPoints,
+        },
       };
     }
 
@@ -2961,7 +3378,10 @@ img, svg, canvas { display: block; }
       // keep selection only for indexes that still exist
       s.selected = new Set([...s.selected].filter((i) => i < res.palette.length));
       if (s.smoothingAuto) setSmoothingInputs(res.smoothingMm);
+      s.problems = res.problems ? new Uint8Array(res.problems) : null;
       renderPreview();
+      renderProblems();
+      renderCleanupStatus(res);
       renderPalette();
       drawHistogram();
       const kind = s.mode === "tones" ? "tones" : "colors";
@@ -3005,12 +3425,85 @@ img, svg, canvas { display: block; }
       const show = $("showColorPreview").checked && !!s.result && !s.picking && !peeking;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
+      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || s.cleanup.keepPoints.length > 0);
+      problemCanvas.classList.toggle("hidden", !showProblems);
+    }
+
+    // -------------------------------------------------------------------------
+    // Cleanup (step 3): red marks, kept areas, status
+    // -------------------------------------------------------------------------
+    function renderProblems() {
+      const res = s.result;
+      if (!res) return;
+      if (problemCanvas.width !== res.width || problemCanvas.height !== res.height) {
+        problemCanvas.width = res.width;
+        problemCanvas.height = res.height;
+      }
+      const ctx = problemCanvas.getContext("2d");
+      ctx.clearRect(0, 0, res.width, res.height);
+      if (s.cleanup.highlight && s.problems) {
+        const img = ctx.createImageData(res.width, res.height);
+        const d = img.data;
+        for (let i = 0, p = 0; i < s.problems.length; i++, p += 4) {
+          const v = s.problems[i];
+          if (!v) continue;
+          if (v === 1) { d[p] = 255; d[p + 1] = 140; d[p + 2] = 0; } // too thin: orange
+          else { d[p] = 230; d[p + 1] = 20; d[p + 2] = 40; } // too small: red
+          d[p + 3] = 235;
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+      // kept areas: small blue rings where the user clicked
+      const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
+      s.cleanup.keepPoints.forEach((pt) => {
+        const x = pt.u * res.width, y = pt.v * res.height;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(2, r / 3);
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(1, r / 5);
+        ctx.strokeStyle = "#0054d7";
+        ctx.stroke();
+      });
+      updatePreviewVisibility();
+    }
+
+    function renderCleanupStatus(res) {
+      const st = res.cleanupStats;
+      const el = $("cleanupStatus");
+      if (!st) { el.textContent = ""; return; }
+      let thinPx = 0;
+      if (s.problems) for (let i = 0; i < s.problems.length; i++) if (s.problems[i] === 1) thinPx++;
+      const pctOf = (v) => ((v / st.totalPixels) * 100).toFixed(v / st.totalPixels < 0.001 ? 3 : 2) + "%";
+      const smallest = Number.isFinite(st.smallestAreaMm2) ? st.smallestAreaMm2.toFixed(1) + " mm²" : "-";
+      if (s.cleanup.enabled) {
+        el.textContent = `${st.regionsBefore.toLocaleString()} → ${st.regionsAfter.toLocaleString()} areas · ${pctOf(st.changedPixels)} changed · smallest ${smallest}`;
+      } else {
+        el.textContent = `${st.regionsBefore.toLocaleString()} areas · ${st.smallAreas.toLocaleString()} too small · ${pctOf(thinPx)} too thin`;
+      }
+      // Min Width only works when it spans at least ~1.5 pixels of the working image
+      const widthPx = s.cleanup.minWidthMm * res.workPxPerMm;
+      if (s.cleanup.minWidthMm > 0 && widthPx < 1.5) {
+        const minUseful = (1.5 / res.workPxPerMm).toFixed(1);
+        el.textContent += ` · Min Width has no effect below ${minUseful} mm at this resolution`;
+      }
+      $("cleanupHighlightHint").textContent = s.cleanup.enabled
+        ? "Marks what the cleanup changed (red = too small, orange = too thin)."
+        : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
+      const n = s.cleanup.keepPoints.length;
+      $("clearKeptButton").disabled = n === 0;
+      $("clearKeptText").textContent = n ? `Clear Kept (${n})` : "Clear Kept";
     }
 
     // Called by app.js whenever the displayed size (pt) changes
     function setDisplaySize(wPt, hPt) {
       colorCanvas.style.width = `${wPt}px`;
       colorCanvas.style.height = `${hPt}px`;
+      problemCanvas.style.width = `${wPt}px`;
+      problemCanvas.style.height = `${hPt}px`;
     }
 
     // -------------------------------------------------------------------------
@@ -3167,6 +3660,7 @@ img, svg, canvas { display: block; }
     let savedOriginalOpacity = null;
     function setPicking(on) {
       if (s.picking === on) return;
+      if (on && s.keepPicking) setKeepPicking(false);
       s.picking = on;
       document.body.classList.toggle("picking", on);
       $("eyedropperButton").classList.toggle("active", on);
@@ -3275,6 +3769,17 @@ img, svg, canvas { display: block; }
     viewportEl.addEventListener("mousedown", (e) => { downAt = { x: e.clientX, y: e.clientY }; });
 
     viewportEl.addEventListener("click", async (e) => {
+      if (s.keepPicking) {
+        if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
+        if (e.target.closest("button, input")) return;
+        const { u, v } = pointerToUV(e);
+        if (u < 0 || u > 1 || v < 0 || v > 1) return;
+        setKeepPicking(false);
+        s.cleanup.keepPoints.push({ u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 });
+        toast("This area will be kept.");
+        scheduleRun(0);
+        return;
+      }
       if (!s.picking) return;
       // a drag (pan) is not a pick
       if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
@@ -3288,6 +3793,26 @@ img, svg, canvas { display: block; }
       if (s.manualPalette) s.manualPalette.push({ lab, locked: true });
       else s.lockedColors.push({ lab });
       toast(`Added ${hex(res.rgb)} (locked).`);
+      scheduleRun(0);
+    });
+
+    function setKeepPicking(on) {
+      if (s.keepPicking === on) return;
+      if (on && s.picking) setPicking(false);
+      s.keepPicking = on;
+      document.body.classList.toggle("keeping", on);
+      $("keepAreaButton").classList.toggle("active", on);
+      if (on) toast("Click the area to keep. Drag to pan, wheel to zoom, Esc to cancel.");
+    }
+    $("keepAreaButton").addEventListener("click", () => {
+      if (!s.result) return;
+      setKeepPicking(!s.keepPicking);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && s.keepPicking) setKeepPicking(false);
+    });
+    $("clearKeptButton").addEventListener("click", () => {
+      s.cleanup.keepPoints = [];
       scheduleRun(0);
     });
 
@@ -3480,6 +4005,25 @@ img, svg, canvas { display: block; }
       scheduleRun(0);
     });
 
+    $("cleanupEnabled").addEventListener("change", (e) => {
+      s.cleanup.enabled = e.target.checked;
+      scheduleRun(0);
+    });
+    pair("minArea", "minArea_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.cleanup.minAreaMm2 = Math.max(0, v);
+      scheduleRun();
+    });
+    pair("minWidth", "minWidth_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.cleanup.minWidthMm = Math.max(0, v);
+      scheduleRun();
+    });
+    $("cleanupHighlight").addEventListener("change", (e) => {
+      s.cleanup.highlight = e.target.checked;
+      renderProblems();
+    });
+
     $("showColorPreview").addEventListener("change", updatePreviewVisibility);
     $("colorPreviewOpacity").addEventListener("input", (e) => {
       $("colorPreviewOpacityVal").textContent = Math.round(e.target.value * 100) + "%";
@@ -3499,7 +4043,10 @@ img, svg, canvas { display: block; }
       s.manualPalette = null;
       s.lockedColors = [];
       s.selected.clear();
+      s.cleanup.keepPoints = [];
+      s.problems = null;
       colorCanvas.classList.add("hidden");
+      problemCanvas.classList.add("hidden");
       renderPalette();
       drawHistogram();
       setBusy(true, "Preparing image");
@@ -3526,6 +4073,7 @@ img, svg, canvas { display: block; }
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
         preview: { show: $("showColorPreview").checked, opacity: parseFloat($("colorPreviewOpacity").value) },
+        cleanup: { ...s.cleanup, keepPoints: s.cleanup.keepPoints.slice() },
       };
     }
 
@@ -3554,6 +4102,18 @@ img, svg, canvas { display: block; }
           $("colorPreviewOpacity").value = c.preview.opacity;
           $("colorPreviewOpacityVal").textContent = Math.round(c.preview.opacity * 100) + "%";
         }
+      }
+      if (c.cleanup) {
+        const cl = c.cleanup;
+        s.cleanup.enabled = cl.enabled !== false;
+        s.cleanup.minAreaMm2 = Number.isFinite(Number(cl.minAreaMm2)) ? Number(cl.minAreaMm2) : 2;
+        s.cleanup.minWidthMm = Number.isFinite(Number(cl.minWidthMm)) ? Number(cl.minWidthMm) : 0.5;
+        s.cleanup.highlight = !!cl.highlight;
+        s.cleanup.keepPoints = Array.isArray(cl.keepPoints) ? cl.keepPoints : [];
+        $("cleanupEnabled").checked = s.cleanup.enabled;
+        $("minArea").value = $("minArea_slider").value = s.cleanup.minAreaMm2;
+        $("minWidth").value = $("minWidth_slider").value = s.cleanup.minWidthMm;
+        $("cleanupHighlight").checked = s.cleanup.highlight;
       }
       updatePreviewVisibility();
       scheduleRun(0);

@@ -28,10 +28,14 @@
       selected: new Set(),
       hover: -1,
       picking: false,
+      keepPicking: false,
+      problems: null, // Uint8Array: 1 = too thin, 2 = too small
+      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, keepPoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
     const colorCanvas = $("colorCanvas");
+    const problemCanvas = $("problemCanvas");
     const histCanvas = $("histogramCanvas");
 
     // -------------------------------------------------------------------------
@@ -53,6 +57,12 @@
         lockedColors: s.lockedColors.map((c) => c.lab),
         palette: s.manualPalette,
         tones: { levels: s.toneCount, thresholds: s.thresholds },
+        cleanup: {
+          enabled: s.cleanup.enabled,
+          minAreaMm2: s.cleanup.minAreaMm2,
+          minWidthMm: s.cleanup.minWidthMm,
+          keepPoints: s.cleanup.keepPoints,
+        },
       };
     }
 
@@ -88,7 +98,10 @@
       // keep selection only for indexes that still exist
       s.selected = new Set([...s.selected].filter((i) => i < res.palette.length));
       if (s.smoothingAuto) setSmoothingInputs(res.smoothingMm);
+      s.problems = res.problems ? new Uint8Array(res.problems) : null;
       renderPreview();
+      renderProblems();
+      renderCleanupStatus(res);
       renderPalette();
       drawHistogram();
       const kind = s.mode === "tones" ? "tones" : "colors";
@@ -132,12 +145,85 @@
       const show = $("showColorPreview").checked && !!s.result && !s.picking && !peeking;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
+      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || s.cleanup.keepPoints.length > 0);
+      problemCanvas.classList.toggle("hidden", !showProblems);
+    }
+
+    // -------------------------------------------------------------------------
+    // Cleanup (step 3): red marks, kept areas, status
+    // -------------------------------------------------------------------------
+    function renderProblems() {
+      const res = s.result;
+      if (!res) return;
+      if (problemCanvas.width !== res.width || problemCanvas.height !== res.height) {
+        problemCanvas.width = res.width;
+        problemCanvas.height = res.height;
+      }
+      const ctx = problemCanvas.getContext("2d");
+      ctx.clearRect(0, 0, res.width, res.height);
+      if (s.cleanup.highlight && s.problems) {
+        const img = ctx.createImageData(res.width, res.height);
+        const d = img.data;
+        for (let i = 0, p = 0; i < s.problems.length; i++, p += 4) {
+          const v = s.problems[i];
+          if (!v) continue;
+          if (v === 1) { d[p] = 255; d[p + 1] = 140; d[p + 2] = 0; } // too thin: orange
+          else { d[p] = 230; d[p + 1] = 20; d[p + 2] = 40; } // too small: red
+          d[p + 3] = 235;
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+      // kept areas: small blue rings where the user clicked
+      const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
+      s.cleanup.keepPoints.forEach((pt) => {
+        const x = pt.u * res.width, y = pt.v * res.height;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(2, r / 3);
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(1, r / 5);
+        ctx.strokeStyle = "#0054d7";
+        ctx.stroke();
+      });
+      updatePreviewVisibility();
+    }
+
+    function renderCleanupStatus(res) {
+      const st = res.cleanupStats;
+      const el = $("cleanupStatus");
+      if (!st) { el.textContent = ""; return; }
+      let thinPx = 0;
+      if (s.problems) for (let i = 0; i < s.problems.length; i++) if (s.problems[i] === 1) thinPx++;
+      const pctOf = (v) => ((v / st.totalPixels) * 100).toFixed(v / st.totalPixels < 0.001 ? 3 : 2) + "%";
+      const smallest = Number.isFinite(st.smallestAreaMm2) ? st.smallestAreaMm2.toFixed(1) + " mm²" : "-";
+      if (s.cleanup.enabled) {
+        el.textContent = `${st.regionsBefore.toLocaleString()} → ${st.regionsAfter.toLocaleString()} areas · ${pctOf(st.changedPixels)} changed · smallest ${smallest}`;
+      } else {
+        el.textContent = `${st.regionsBefore.toLocaleString()} areas · ${st.smallAreas.toLocaleString()} too small · ${pctOf(thinPx)} too thin`;
+      }
+      // Min Width only works when it spans at least ~1.5 pixels of the working image
+      const widthPx = s.cleanup.minWidthMm * res.workPxPerMm;
+      if (s.cleanup.minWidthMm > 0 && widthPx < 1.5) {
+        const minUseful = (1.5 / res.workPxPerMm).toFixed(1);
+        el.textContent += ` · Min Width has no effect below ${minUseful} mm at this resolution`;
+      }
+      $("cleanupHighlightHint").textContent = s.cleanup.enabled
+        ? "Marks what the cleanup changed (red = too small, orange = too thin)."
+        : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
+      const n = s.cleanup.keepPoints.length;
+      $("clearKeptButton").disabled = n === 0;
+      $("clearKeptText").textContent = n ? `Clear Kept (${n})` : "Clear Kept";
     }
 
     // Called by app.js whenever the displayed size (pt) changes
     function setDisplaySize(wPt, hPt) {
       colorCanvas.style.width = `${wPt}px`;
       colorCanvas.style.height = `${hPt}px`;
+      problemCanvas.style.width = `${wPt}px`;
+      problemCanvas.style.height = `${hPt}px`;
     }
 
     // -------------------------------------------------------------------------
@@ -294,6 +380,7 @@
     let savedOriginalOpacity = null;
     function setPicking(on) {
       if (s.picking === on) return;
+      if (on && s.keepPicking) setKeepPicking(false);
       s.picking = on;
       document.body.classList.toggle("picking", on);
       $("eyedropperButton").classList.toggle("active", on);
@@ -402,6 +489,17 @@
     viewportEl.addEventListener("mousedown", (e) => { downAt = { x: e.clientX, y: e.clientY }; });
 
     viewportEl.addEventListener("click", async (e) => {
+      if (s.keepPicking) {
+        if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
+        if (e.target.closest("button, input")) return;
+        const { u, v } = pointerToUV(e);
+        if (u < 0 || u > 1 || v < 0 || v > 1) return;
+        setKeepPicking(false);
+        s.cleanup.keepPoints.push({ u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 });
+        toast("This area will be kept.");
+        scheduleRun(0);
+        return;
+      }
       if (!s.picking) return;
       // a drag (pan) is not a pick
       if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
@@ -415,6 +513,26 @@
       if (s.manualPalette) s.manualPalette.push({ lab, locked: true });
       else s.lockedColors.push({ lab });
       toast(`Added ${hex(res.rgb)} (locked).`);
+      scheduleRun(0);
+    });
+
+    function setKeepPicking(on) {
+      if (s.keepPicking === on) return;
+      if (on && s.picking) setPicking(false);
+      s.keepPicking = on;
+      document.body.classList.toggle("keeping", on);
+      $("keepAreaButton").classList.toggle("active", on);
+      if (on) toast("Click the area to keep. Drag to pan, wheel to zoom, Esc to cancel.");
+    }
+    $("keepAreaButton").addEventListener("click", () => {
+      if (!s.result) return;
+      setKeepPicking(!s.keepPicking);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && s.keepPicking) setKeepPicking(false);
+    });
+    $("clearKeptButton").addEventListener("click", () => {
+      s.cleanup.keepPoints = [];
       scheduleRun(0);
     });
 
@@ -607,6 +725,25 @@
       scheduleRun(0);
     });
 
+    $("cleanupEnabled").addEventListener("change", (e) => {
+      s.cleanup.enabled = e.target.checked;
+      scheduleRun(0);
+    });
+    pair("minArea", "minArea_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.cleanup.minAreaMm2 = Math.max(0, v);
+      scheduleRun();
+    });
+    pair("minWidth", "minWidth_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.cleanup.minWidthMm = Math.max(0, v);
+      scheduleRun();
+    });
+    $("cleanupHighlight").addEventListener("change", (e) => {
+      s.cleanup.highlight = e.target.checked;
+      renderProblems();
+    });
+
     $("showColorPreview").addEventListener("change", updatePreviewVisibility);
     $("colorPreviewOpacity").addEventListener("input", (e) => {
       $("colorPreviewOpacityVal").textContent = Math.round(e.target.value * 100) + "%";
@@ -626,7 +763,10 @@
       s.manualPalette = null;
       s.lockedColors = [];
       s.selected.clear();
+      s.cleanup.keepPoints = [];
+      s.problems = null;
       colorCanvas.classList.add("hidden");
+      problemCanvas.classList.add("hidden");
       renderPalette();
       drawHistogram();
       setBusy(true, "Preparing image");
@@ -653,6 +793,7 @@
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
         preview: { show: $("showColorPreview").checked, opacity: parseFloat($("colorPreviewOpacity").value) },
+        cleanup: { ...s.cleanup, keepPoints: s.cleanup.keepPoints.slice() },
       };
     }
 
@@ -681,6 +822,18 @@
           $("colorPreviewOpacity").value = c.preview.opacity;
           $("colorPreviewOpacityVal").textContent = Math.round(c.preview.opacity * 100) + "%";
         }
+      }
+      if (c.cleanup) {
+        const cl = c.cleanup;
+        s.cleanup.enabled = cl.enabled !== false;
+        s.cleanup.minAreaMm2 = Number.isFinite(Number(cl.minAreaMm2)) ? Number(cl.minAreaMm2) : 2;
+        s.cleanup.minWidthMm = Number.isFinite(Number(cl.minWidthMm)) ? Number(cl.minWidthMm) : 0.5;
+        s.cleanup.highlight = !!cl.highlight;
+        s.cleanup.keepPoints = Array.isArray(cl.keepPoints) ? cl.keepPoints : [];
+        $("cleanupEnabled").checked = s.cleanup.enabled;
+        $("minArea").value = $("minArea_slider").value = s.cleanup.minAreaMm2;
+        $("minWidth").value = $("minWidth_slider").value = s.cleanup.minWidthMm;
+        $("cleanupHighlight").checked = s.cleanup.highlight;
       }
       updatePreviewVisibility();
       scheduleRun(0);
