@@ -28,6 +28,12 @@
     eye: P("M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z") + C(12, 12, 3),
     contrast: C(12, 12, 9) + '<path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>',
     close: P("M6 6l12 12") + P("M18 6L6 18"),
+    eyedropper: P("M14.5 4.5l5 5") + P("M17 2.5a2.1 2.1 0 0 1 3 3l-2 2-3-3z") + P("M15 7.5L6 16.5 5 19l2.5-1 9-9"),
+    merge: P("M6 4v4a6 6 0 0 0 6 6h0a6 6 0 0 0 6-6V4") + P("M12 14v6"),
+    refresh: P("M20 11a8 8 0 1 0-2.3 5.7") + P("M20 4v7h-7"),
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/>' + P("M8 11V8a4 4 0 0 1 8 0v3"),
+    unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/>' + P("M8 11V8a4 4 0 0 1 7.5-2"),
+    trash: P("M4 7h16") + P("M10 11v6") + P("M14 11v6") + P("M6 7l1 13h10l1-13") + P("M9 7V4h6v3"),
     swap: P("M7 4L3 8l4 4") + P("M3 8h14") + P("M17 20l4-4-4-4") + P("M21 16H7"),
   };
 

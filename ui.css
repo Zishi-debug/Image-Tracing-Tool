@@ -212,3 +212,37 @@ img, svg, canvas { display: block; }
 /* Help tooltip (reuses .dot-radius-help* from style.css) – icon is an inline SVG here */
 .dot-radius-help .icon { color: var(--muted); cursor: help; }
 .w-full { width: 100%; }
+
+/* ---------- Step 2: Colors panel ---------- */
+.segmented { display: grid; grid-template-columns: 1fr 1fr; background: #f1f4f6; border-radius: 8px; padding: 3px; gap: 3px; }
+.segmented-btn { padding: 6px 0; border-radius: 6px; font-size: 12px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.05em; }
+.segmented-btn.active { background: #fff; color: var(--primary); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
+.auto-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #475569; margin-right: 4px; cursor: pointer; }
+.auto-chip input { accent-color: var(--primary); }
+.histogram-wrap { background: #f8fafc; border: 1px solid #eef1f3; border-radius: 8px; padding: 6px; }
+.histogram-canvas { width: 100%; height: 84px; }
+.histogram-canvas.draggable { cursor: ew-resize; }
+.palette-list { display: flex; flex-direction: column; gap: 4px; }
+.palette-row {
+  display: grid; grid-template-columns: 22px 1fr auto auto; align-items: center; gap: 8px;
+  padding: 5px 6px; border-radius: 8px; border: 1px solid transparent; cursor: pointer; user-select: none;
+}
+.palette-row:hover { background: #f8fafc; }
+.palette-row.selected { border-color: rgba(0, 84, 215, 0.45); background: rgba(0, 84, 215, 0.05); }
+.palette-swatch { width: 22px; height: 22px; border-radius: 6px; border: 1px solid rgba(15, 23, 42, 0.15); }
+.palette-info { min-width: 0; }
+.palette-hex { font-size: 11px; font-weight: 600; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; align-items: center; gap: 6px; }
+.palette-tag { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); background: #f1f4f6; padding: 1px 4px; border-radius: 3px; font-family: 'Inter', system-ui, sans-serif; }
+.palette-bar { height: 4px; border-radius: 2px; background: #eef1f3; margin-top: 4px; overflow: hidden; }
+.palette-bar > span { display: block; height: 100%; background: #94a3b8; }
+.palette-area { font-size: 10px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; min-width: 38px; text-align: right; }
+.palette-btns { display: flex; gap: 2px; }
+.icon-btn { padding: 4px; border-radius: 6px; color: #94a3b8; }
+.icon-btn:hover { background: #eef1f3; color: #334155; }
+.icon-btn.on { color: var(--primary); }
+.palette-actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.secondary-action-button.compact { padding: 0.5rem 0; font-size: 11px; gap: 4px; }
+.secondary-action-button.active { border-color: var(--primary); color: var(--primary); background: rgba(0, 84, 215, 0.06); }
+.secondary-action-button:disabled { opacity: 0.45; cursor: not-allowed; }
+.picking #viewport-container, .picking #viewport-container:active { cursor: crosshair; }
+#colorCanvas { image-rendering: auto; }

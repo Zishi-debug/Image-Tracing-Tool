@@ -18,6 +18,7 @@
       refScale: 1.0,
       contentWidth: 0,
       contentHeight: 0,
+      panEnabled: true,
     };
 
     const MIN_SCALE = 0.05;
@@ -52,6 +53,7 @@
       if (e.button !== 0) return;
       // Clicks on controls inside the viewport must not start a pan
       if (e.target.closest("button, input, .empty-card")) return;
+      if (!state.panEnabled) return;
       state.isDragging = true;
       state.lastX = e.clientX;
       state.lastY = e.clientY;
@@ -122,7 +124,12 @@
 
     window.addEventListener("resize", update);
 
-    return { state, zoomBy, resetView, setContentSize, setReference, update };
+    function setPanEnabled(enabled) {
+      state.panEnabled = !!enabled;
+      state.isDragging = false;
+    }
+
+    return { state, zoomBy, resetView, setContentSize, setReference, update, setPanEnabled };
   }
 
   window.EVTViewport = { createViewport };

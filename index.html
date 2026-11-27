@@ -5,6 +5,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EVT - Embroidery Vector Tool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230054d7'/%3E%3Cpath d='M6 17L17 6' stroke='white' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='17.5' cy='6.5' r='2' fill='none' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E" />
   <!-- Inter font (optional: falls back to the system font when offline) -->
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <!-- style.css is shared with VSPT and kept identical; ui.css holds everything EVT adds -->
@@ -79,7 +80,8 @@
           <div id="sketch-holder">
             <div class="layer-stack" id="layerStack">
               <canvas id="sourceCanvas" width="1" height="1"></canvas>
-              <!-- Later steps add: colour preview, problem highlights, vector SVG -->
+              <canvas id="colorCanvas" width="1" height="1" class="hidden"></canvas>
+              <!-- Later steps add: problem highlights, vector SVG -->
             </div>
           </div>
         </div>
@@ -95,7 +97,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.1.0-step1</span>
+          <span class="mono">v0.2.0-step2</span>
         </div>
       </section>
 
@@ -179,6 +181,17 @@
               <span class="section-label">Display</span>
             </div>
             <div class="panel-card stack-lg">
+              <div class="row">
+                <label class="toggle-label" for="showColorPreview">Color Preview</label>
+                <input checked class="checkbox" id="showColorPreview" type="checkbox" />
+              </div>
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="colorPreviewOpacity">Preview Opacity</label>
+                  <span class="unit" id="colorPreviewOpacityVal">100%</span>
+                </div>
+                <input id="colorPreviewOpacity" type="range" min="0" max="1" step="0.01" value="1" />
+              </div>
               <div class="stack-sm">
                 <div class="row">
                   <label class="small-section-label" for="originalOpacity">Original Image</label>
@@ -250,15 +263,103 @@
             </div>
           </section>
 
-          <!-- Upcoming steps (placeholders so the final layout is visible) -->
-          <section class="upcoming">
+          <!-- Colors (step 2) -->
+          <section id="colorsSection">
             <div class="section-heading">
               <i data-icon="palette" class="text-primary"></i>
               <span class="section-label">Colors</span>
-              <span class="step-tag">Step 2</span>
+              <span class="dot-radius-help" aria-label="Colors help">
+                <i data-icon="help"></i>
+                <span class="dot-radius-help-tooltip">
+                  <b>Colors</b> finds the main colors from a histogram. Pixels on edges are left out, so in-between
+                  colors along edges do not become extra colors.<br><br>
+                  <b>Tones</b> splits the image by lightness (good for photos like a black cat). Drag the lines on the
+                  histogram to move the splits.<br><br>
+                  Click a color to select it. Lock keeps a color when colors are detected again; the eyedropper adds a
+                  color picked from the image.
+                </span>
+              </span>
             </div>
-            <div class="panel-card"><p class="hint">Color histogram, palette (merge, delete, lock, eyedropper) and light/dark levels.</p></div>
+            <div class="panel-card stack-lg">
+              <div class="segmented" role="tablist">
+                <button type="button" class="segmented-btn active" data-mode="colors">Colors</button>
+                <button type="button" class="segmented-btn" data-mode="tones">Tones</button>
+              </div>
+
+              <div class="stack-sm" data-show="colors">
+                <div class="row">
+                  <label class="small-section-label" for="colorCount">Number of Colors</label>
+                  <select class="select select-sm" id="colorCount">
+                    <option value="auto">Auto</option>
+                    <option value="2">2</option><option value="3">3</option><option value="4">4</option>
+                    <option value="5">5</option><option value="6">6</option><option value="7">7</option>
+                    <option value="8">8</option><option value="9">9</option><option value="10">10</option>
+                    <option value="12">12</option><option value="14">14</option><option value="16">16</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="stack-sm" data-show="colors" id="similarityRow">
+                <div class="row">
+                  <label class="small-section-label" for="similarity">Merge Similar</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="similarity" type="number" min="3" max="40" step="1" value="12" />
+                    <span class="unit">ΔE</span>
+                  </div>
+                </div>
+                <input id="similarity_slider" type="range" min="3" max="40" step="1" value="12" />
+              </div>
+
+              <div class="stack-sm" data-show="tones">
+                <div class="row">
+                  <label class="small-section-label" for="toneCount">Number of Tones</label>
+                  <select class="select select-sm" id="toneCount">
+                    <option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
+                    <option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="smoothing">Smoothing</label>
+                  <div class="row-inline">
+                    <label class="auto-chip"><input type="checkbox" id="smoothingAuto" checked /> Auto</label>
+                    <input class="standardized-input" id="smoothing" type="number" min="0" max="3" step="0.05" value="0.3" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="smoothing_slider" type="range" min="0" max="3" step="0.05" value="0.3" />
+                <div class="hint">Removes stipple, paper grain and noise. Auto measures the texture of the image.</div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="histogram-wrap">
+                  <canvas id="histogramCanvas" class="histogram-canvas"></canvas>
+                </div>
+                <div class="hint" id="histogramCaption">Lightness histogram</div>
+              </div>
+
+              <div class="palette-list" id="paletteList">
+                <div class="hint">Load an image to detect its colors.</div>
+              </div>
+
+              <div class="palette-actions" data-show="colors">
+                <button type="button" class="secondary-action-button compact" id="eyedropperButton" title="Pick a color from the image">
+                  <i data-icon="eyedropper" class="icon-sm"></i>Pick
+                </button>
+                <button type="button" class="secondary-action-button compact" id="mergeButton" title="Merge the selected colors" disabled>
+                  <i data-icon="merge" class="icon-sm"></i>Merge
+                </button>
+                <button type="button" class="secondary-action-button compact" id="redetectButton" title="Detect colors again (locked colors are kept)">
+                  <i data-icon="refresh" class="icon-sm"></i>Re-detect
+                </button>
+              </div>
+
+              <div class="hint mono" id="colorsStatus"></div>
+            </div>
           </section>
+
           <section class="upcoming">
             <div class="section-heading">
               <i data-icon="sparkle" class="text-primary"></i>
@@ -307,6 +408,9 @@
   <script src="js/icons.js"></script>
   <script src="js/image-info.js"></script>
   <script src="js/viewport.js"></script>
+  <script src="js/pipeline/color.js"></script>
+  <script src="js/worker.js"></script>
+  <script src="js/colors-ui.js"></script>
   <script src="js/app.js"></script>
 </body>
 

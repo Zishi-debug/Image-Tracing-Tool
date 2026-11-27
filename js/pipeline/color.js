@@ -1,0 +1,563 @@
+// pipeline/color.js
+// Step 2: color separation.
+//
+// Runs inside the Web Worker (see js/worker.js). Written as a "module function" so the same source
+// can be loaded as a normal <script> (for testing) and copied into the worker with Function.toString().
+//
+// Pipeline:
+//   1. resize to the working resolution (only ever smaller; detail below ~0.1 mm cannot be stitched)
+//   2. sRGB -> CIE Lab (perceptual distances)
+//   3. smoothing in mm (removes stipple, paper grain, JPEG noise)
+//   4. gradient -> keep only "flat" pixels for the histogram (edge pixels create fake in-between colors)
+//   5. 3D Lab histogram of flat pixels -> weighted k-means -> merge similar colors
+//   6. assign every pixel to the nearest palette color, then a majority filter to remove specks
+//   Tones mode replaces 5 with lightness levels (multi-level Otsu, thresholds can be dragged).
+
+(self.EVTModules = self.EVTModules || []).push(function colorModule(EVT) {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // Color conversion
+  // ---------------------------------------------------------------------------
+  const SRGB_TO_LINEAR = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255;
+    SRGB_TO_LINEAR[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+  const XN = 0.95047, YN = 1.0, ZN = 1.08883;
+  const EPS = 216 / 24389, KAPPA = 24389 / 27;
+
+  function fLab(t) {
+    return t > EPS ? Math.cbrt(t) : (KAPPA * t + 16) / 116;
+  }
+
+  function rgbToLab(r, g, b) {
+    const R = SRGB_TO_LINEAR[r], G = SRGB_TO_LINEAR[g], B = SRGB_TO_LINEAR[b];
+    const x = (R * 0.4124564 + G * 0.3575761 + B * 0.1804375) / XN;
+    const y = (R * 0.2126729 + G * 0.7151522 + B * 0.072175) / YN;
+    const z = (R * 0.0193339 + G * 0.119192 + B * 0.9503041) / ZN;
+    const fx = fLab(x), fy = fLab(y), fz = fLab(z);
+    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+  }
+
+  function labToRgb(L, a, b) {
+    const fy = (L + 16) / 116;
+    const fx = fy + a / 500;
+    const fz = fy - b / 200;
+    const inv = (f) => (f * f * f > EPS ? f * f * f : (116 * f - 16) / KAPPA);
+    const x = inv(fx) * XN, y = inv(fy) * YN, z = inv(fz) * ZN;
+    let R = x * 3.2404542 + y * -1.5371385 + z * -0.4985314;
+    let G = x * -0.969266 + y * 1.8760108 + z * 0.041556;
+    let B = x * 0.0556434 + y * -0.2040259 + z * 1.0572252;
+    const enc = (c) => {
+      c = Math.min(1, Math.max(0, c));
+      c = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+      return Math.round(c * 255);
+    };
+    return [enc(R), enc(G), enc(B)];
+  }
+
+  // RGBA bytes -> three Float32 Lab planes. Transparent pixels are composited on white.
+  function rgbaToLabPlanes(rgba, n) {
+    const L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n);
+    // Cache per 15-bit color: photos have many repeated colors, this saves most of the cbrt calls.
+    const cache = new Map();
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      let r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+      const alpha = rgba[p + 3];
+      if (alpha < 255) {
+        const t = alpha / 255;
+        r = Math.round(r * t + 255 * (1 - t));
+        g = Math.round(g * t + 255 * (1 - t));
+        b = Math.round(b * t + 255 * (1 - t));
+      }
+      const key = (r << 16) | (g << 8) | b;
+      let lab = cache.get(key);
+      if (!lab) {
+        lab = rgbToLab(r, g, b);
+        if (cache.size < 400000) cache.set(key, lab);
+      }
+      L[i] = lab[0]; A[i] = lab[1]; B[i] = lab[2];
+    }
+    return { L, A, B };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Resampling (area average, downscale only)
+  // ---------------------------------------------------------------------------
+  function areaWeights(srcSize, dstSize) {
+    const scale = srcSize / dstSize;
+    const out = [];
+    for (let d = 0; d < dstSize; d++) {
+      const s0 = d * scale, s1 = (d + 1) * scale;
+      const i0 = Math.floor(s0), i1 = Math.min(srcSize - 1, Math.ceil(s1) - 1);
+      const idx = [], w = [];
+      for (let i = i0; i <= i1; i++) {
+        const cover = Math.min(s1, i + 1) - Math.max(s0, i);
+        if (cover > 1e-6) { idx.push(i); w.push(cover / scale); }
+      }
+      out.push({ idx, w });
+    }
+    return out;
+  }
+
+  function resizeRGBA(rgba, w, h, nw, nh) {
+    if (nw === w && nh === h) return rgba;
+    const wx = areaWeights(w, nw), wy = areaWeights(h, nh);
+    const tmp = new Float32Array(nw * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < nw; x++) {
+        const { idx, w: ww } = wx[x];
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < idx.length; k++) {
+          const p = (y * w + idx[k]) * 4, f = ww[k];
+          r += rgba[p] * f; g += rgba[p + 1] * f; b += rgba[p + 2] * f; a += rgba[p + 3] * f;
+        }
+        const q = (y * nw + x) * 4;
+        tmp[q] = r; tmp[q + 1] = g; tmp[q + 2] = b; tmp[q + 3] = a;
+      }
+    }
+    const out = new Uint8ClampedArray(nw * nh * 4);
+    for (let y = 0; y < nh; y++) {
+      const { idx, w: ww } = wy[y];
+      for (let x = 0; x < nw; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < idx.length; k++) {
+          const p = (idx[k] * nw + x) * 4, f = ww[k];
+          r += tmp[p] * f; g += tmp[p + 1] * f; b += tmp[p + 2] * f; a += tmp[p + 3] * f;
+        }
+        const q = (y * nw + x) * 4;
+        out[q] = r; out[q + 1] = g; out[q + 2] = b; out[q + 3] = a;
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gaussian blur approximated by three box blurs (cost does not depend on radius)
+  // ---------------------------------------------------------------------------
+  function boxesForGauss(sigma, n) {
+    const wIdeal = Math.sqrt((12 * sigma * sigma) / n + 1);
+    let wl = Math.floor(wIdeal);
+    if (wl % 2 === 0) wl--;
+    const wu = wl + 2;
+    const mIdeal = (12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
+    const m = Math.round(mIdeal);
+    const sizes = [];
+    for (let i = 0; i < n; i++) sizes.push(i < m ? wl : wu);
+    return sizes;
+  }
+
+  function boxBlurH(src, dst, w, h, r) {
+    const iarr = 1 / (r + r + 1);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      const fv = src[row];
+      let val = (r + 1) * fv;
+      for (let j = 0; j < r; j++) val += src[row + Math.min(j, w - 1)];
+      for (let x = 0; x < w; x++) {
+        val += src[row + Math.min(x + r, w - 1)] - (x - r - 1 >= 0 ? src[row + x - r - 1] : fv);
+        dst[row + x] = val * iarr;
+      }
+    }
+  }
+
+  function boxBlurV(src, dst, w, h, r) {
+    const iarr = 1 / (r + r + 1);
+    for (let x = 0; x < w; x++) {
+      const fv = src[x];
+      let val = (r + 1) * fv;
+      for (let j = 0; j < r; j++) val += src[Math.min(j, h - 1) * w + x];
+      for (let y = 0; y < h; y++) {
+        val += src[Math.min(y + r, h - 1) * w + x] - (y - r - 1 >= 0 ? src[(y - r - 1) * w + x] : fv);
+        dst[y * w + x] = val * iarr;
+      }
+    }
+  }
+
+  function gaussianBlur(plane, w, h, sigma) {
+    if (!(sigma > 0.3)) return plane.slice();
+    const boxes = boxesForGauss(sigma, 3);
+    let a = plane.slice();
+    let b = new Float32Array(plane.length);
+    for (const size of boxes) {
+      const r = (size - 1) / 2;
+      boxBlurH(a, b, w, h, r);
+      boxBlurV(b, a, w, h, r);
+    }
+    return a;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gradient magnitude (Sobel on all three Lab channels)
+  // ---------------------------------------------------------------------------
+  function gradientMagnitude(L, A, B, w, h) {
+    const g = new Float32Array(w * h);
+    const planes = [L, A, B];
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        let sum = 0;
+        for (const P of planes) {
+          const gx = P[i - w + 1] + 2 * P[i + 1] + P[i + w + 1] - P[i - w - 1] - 2 * P[i - 1] - P[i + w - 1];
+          const gy = P[i + w - 1] + 2 * P[i + w] + P[i + w + 1] - P[i - w - 1] - 2 * P[i - w] - P[i - w + 1];
+          sum += gx * gx + gy * gy;
+        }
+        g[i] = Math.sqrt(sum) / 8;
+      }
+    }
+    return g;
+  }
+
+  function percentile(arr, p, sampleStep) {
+    const step = sampleStep || Math.max(1, Math.floor(arr.length / 200000));
+    const sample = [];
+    for (let i = 0; i < arr.length; i += step) sample.push(arr[i]);
+    sample.sort((a, b) => a - b);
+    return sample[Math.min(sample.length - 1, Math.floor(p * sample.length))];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lab histogram of flat pixels
+  // ---------------------------------------------------------------------------
+  const L_STEP = 2.5, AB_STEP = 3, AB_OFF = 128;
+  const NL = Math.ceil(101 / L_STEP), NAB = Math.ceil(256 / AB_STEP);
+
+  function labHistogram(L, A, B, mask) {
+    const size = NL * NAB * NAB;
+    const count = new Float64Array(size);
+    const sumL = new Float64Array(size), sumA = new Float64Array(size), sumB = new Float64Array(size);
+    for (let i = 0; i < L.length; i++) {
+      if (mask && !mask[i]) continue;
+      const li = Math.min(NL - 1, Math.max(0, Math.floor(L[i] / L_STEP)));
+      const ai = Math.min(NAB - 1, Math.max(0, Math.floor((A[i] + AB_OFF) / AB_STEP)));
+      const bi = Math.min(NAB - 1, Math.max(0, Math.floor((B[i] + AB_OFF) / AB_STEP)));
+      const k = (li * NAB + ai) * NAB + bi;
+      count[k]++; sumL[k] += L[i]; sumA[k] += A[i]; sumB[k] += B[i];
+    }
+    const pts = [], wts = [];
+    for (let k = 0; k < size; k++) {
+      if (count[k] > 0) {
+        pts.push(sumL[k] / count[k], sumA[k] / count[k], sumB[k] / count[k]);
+        wts.push(count[k]);
+      }
+    }
+    return { points: Float32Array.from(pts), weights: Float64Array.from(wts) };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Weighted k-means on histogram bins (deterministic)
+  // ---------------------------------------------------------------------------
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function dist2(p, i, c, j) {
+    const dl = p[i] - c[j], da = p[i + 1] - c[j + 1], db = p[i + 2] - c[j + 2];
+    return dl * dl + da * da + db * db;
+  }
+
+  // fixed: array of [L,a,b] that stay where they are (locked / picked colors)
+  function kmeans(points, weights, k, fixed, seed) {
+    const n = weights.length;
+    fixed = fixed || [];
+    k = Math.max(k, fixed.length);
+    if (n === 0) return { centers: fixed.map((c) => c.slice()), weights: fixed.map(() => 0) };
+    const rand = mulberry32(seed || 12345);
+    const C = new Float64Array(k * 3);
+    fixed.forEach((c, j) => { C[j * 3] = c[0]; C[j * 3 + 1] = c[1]; C[j * 3 + 2] = c[2]; });
+
+    // k-means++ seeding, weighted by bin counts
+    const d2 = new Float64Array(n).fill(Infinity);
+    let chosen = fixed.length;
+    if (chosen === 0) {
+      let best = 0;
+      for (let i = 1; i < n; i++) if (weights[i] > weights[best]) best = i;
+      C[0] = points[best * 3]; C[1] = points[best * 3 + 1]; C[2] = points[best * 3 + 2];
+      chosen = 1;
+    }
+    for (let j = 0; j < chosen; j++) {
+      for (let i = 0; i < n; i++) d2[i] = Math.min(d2[i], dist2(points, i * 3, C, j * 3));
+    }
+    while (chosen < k) {
+      let total = 0;
+      for (let i = 0; i < n; i++) total += d2[i] * weights[i];
+      if (total <= 0) break;
+      let r = rand() * total, pick = n - 1;
+      for (let i = 0; i < n; i++) { r -= d2[i] * weights[i]; if (r <= 0) { pick = i; break; } }
+      C[chosen * 3] = points[pick * 3]; C[chosen * 3 + 1] = points[pick * 3 + 1]; C[chosen * 3 + 2] = points[pick * 3 + 2];
+      for (let i = 0; i < n; i++) d2[i] = Math.min(d2[i], dist2(points, i * 3, C, chosen * 3));
+      chosen++;
+    }
+    k = chosen;
+
+    const assign = new Int32Array(n);
+    const W = new Float64Array(k);
+    for (let iter = 0; iter < 30; iter++) {
+      let moved = 0;
+      for (let i = 0; i < n; i++) {
+        let best = 0, bd = Infinity;
+        for (let j = 0; j < k; j++) {
+          const d = dist2(points, i * 3, C, j * 3);
+          if (d < bd) { bd = d; best = j; }
+        }
+        if (assign[i] !== best) { assign[i] = best; moved++; }
+      }
+      const S = new Float64Array(k * 3);
+      W.fill(0);
+      for (let i = 0; i < n; i++) {
+        const j = assign[i], w = weights[i];
+        S[j * 3] += points[i * 3] * w; S[j * 3 + 1] += points[i * 3 + 1] * w; S[j * 3 + 2] += points[i * 3 + 2] * w;
+        W[j] += w;
+      }
+      for (let j = fixed.length; j < k; j++) {
+        if (W[j] > 0) { C[j * 3] = S[j * 3] / W[j]; C[j * 3 + 1] = S[j * 3 + 1] / W[j]; C[j * 3 + 2] = S[j * 3 + 2] / W[j]; }
+      }
+      if (iter > 0 && moved === 0) break;
+    }
+    const centers = [], cw = [];
+    for (let j = 0; j < k; j++) {
+      if (W[j] > 0 || j < fixed.length) { centers.push([C[j * 3], C[j * 3 + 1], C[j * 3 + 2]]); cw.push(W[j]); }
+    }
+    return { centers, weights: cw };
+  }
+
+  function deltaE(a, b) {
+    const dl = a[0] - b[0], da = a[1] - b[1], db = a[2] - b[2];
+    return Math.sqrt(dl * dl + da * da + db * db);
+  }
+
+  // Merge clusters bottom-up.
+  //   mode "auto":  merge while the two closest colors are closer than `similarity` (ΔE)
+  //   mode "count": merge until `target` colors remain
+  // Merge cost favours keeping small-but-distinct colors (eyes, highlights): cost = ΔE * (small share)^0.25
+  function mergeClusters(centers, weights, opts) {
+    const items = centers.map((c, i) => ({ c: c.slice(), w: weights[i], locked: i < (opts.lockedCount || 0) }));
+    const total = items.reduce((s, it) => s + it.w, 0) || 1;
+    function cost(a, b) {
+      const share = Math.min(a.w, b.w) / total;
+      return deltaE(a.c, b.c) * Math.pow(Math.max(share, 1e-6), 0.25);
+    }
+    for (;;) {
+      if (opts.mode === "count" && items.length <= opts.target) break;
+      let bi = -1, bj = -1, best = Infinity, bestDE = Infinity;
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          if (items[i].locked && items[j].locked) continue;
+          const de = deltaE(items[i].c, items[j].c);
+          const c = opts.mode === "auto" ? de : cost(items[i], items[j]);
+          if (c < best) { best = c; bi = i; bj = j; bestDE = de; }
+        }
+      }
+      if (bi < 0) break;
+      if (opts.mode === "auto" && bestDE >= opts.similarity) break;
+      const a = items[bi], b = items[bj];
+      let merged;
+      if (a.locked) merged = { c: a.c, w: a.w + b.w, locked: true };
+      else if (b.locked) merged = { c: b.c, w: a.w + b.w, locked: true };
+      else {
+        const w = a.w + b.w || 1;
+        merged = {
+          c: [(a.c[0] * a.w + b.c[0] * b.w) / w, (a.c[1] * a.w + b.c[1] * b.w) / w, (a.c[2] * a.w + b.c[2] * b.w) / w],
+          w: a.w + b.w,
+          locked: false,
+        };
+      }
+      items.splice(bj, 1);
+      items[bi] = merged;
+    }
+    // Auto mode: drop tiny clusters unless they are clearly different from everything else
+    if (opts.mode === "auto") {
+      for (let i = items.length - 1; i >= 0; i--) {
+        const it = items[i];
+        if (it.locked || items.length <= 2) continue;
+        if (it.w / total >= (opts.minShare || 0.002)) continue;
+        let nearest = Infinity;
+        for (let j = 0; j < items.length; j++) if (j !== i) nearest = Math.min(nearest, deltaE(it.c, items[j].c));
+        if (nearest < (opts.distinctDE || 25)) items.splice(i, 1);
+      }
+    }
+    return items;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Assignment + cleanup
+  // ---------------------------------------------------------------------------
+  function assignNearest(L, A, B, palette) {
+    const n = L.length, k = palette.length;
+    const labels = new Uint8Array(n);
+    const pl = palette.map((p) => p[0]), pa = palette.map((p) => p[1]), pb = palette.map((p) => p[2]);
+    for (let i = 0; i < n; i++) {
+      let best = 0, bd = Infinity;
+      const l = L[i], a = A[i], b = B[i];
+      for (let j = 0; j < k; j++) {
+        const dl = l - pl[j], da = a - pa[j], db = b - pb[j];
+        const d = dl * dl + da * da + db * db;
+        if (d < bd) { bd = d; best = j; }
+      }
+      labels[i] = best;
+    }
+    return labels;
+  }
+
+  function assignByLightness(L, thresholds) {
+    const labels = new Uint8Array(L.length);
+    for (let i = 0; i < L.length; i++) {
+      let band = 0;
+      while (band < thresholds.length && L[i] >= thresholds[band]) band++;
+      labels[i] = band;
+    }
+    return labels;
+  }
+
+  // Majority (mode) filter: each pixel takes the most common label of its 3x3 neighbourhood
+  // when that label wins clearly. Removes isolated specks without moving real edges much.
+  function majorityFilter(labels, w, h, k, passes) {
+    let src = Uint8Array.from(labels), dst = new Uint8Array(labels.length);
+    const counts = new Uint8Array(Math.max(k, 1));
+    for (let pass = 0; pass < passes; pass++) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          counts.fill(0);
+          for (let dy = -1; dy <= 1; dy++) {
+            const yy = Math.min(h - 1, Math.max(0, y + dy));
+            for (let dx = -1; dx <= 1; dx++) {
+              const xx = Math.min(w - 1, Math.max(0, x + dx));
+              counts[src[yy * w + xx]]++;
+            }
+          }
+          let best = src[i], bc = counts[best];
+          for (let j = 0; j < k; j++) if (counts[j] > bc) { bc = counts[j]; best = j; }
+          dst[i] = bc >= 5 ? best : src[i];
+        }
+      }
+      const t = src; src = dst; dst = t;
+    }
+    return src;
+  }
+
+  function labelAreas(labels, k) {
+    const a = new Float64Array(k);
+    for (let i = 0; i < labels.length; i++) a[labels[i]]++;
+    return Array.from(a, (v) => v / labels.length);
+  }
+
+  // Mean Lab color of each label (used for Tones mode and for merged colors)
+  function labelMeans(labels, L, A, B, k) {
+    const s = new Float64Array(k * 3), c = new Float64Array(k);
+    for (let i = 0; i < labels.length; i++) {
+      const j = labels[i];
+      s[j * 3] += L[i]; s[j * 3 + 1] += A[i]; s[j * 3 + 2] += B[i]; c[j]++;
+    }
+    const out = [];
+    for (let j = 0; j < k; j++) out.push(c[j] ? [s[j * 3] / c[j], s[j * 3 + 1] / c[j], s[j * 3 + 2] / c[j]] : [50, 0, 0]);
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lightness histogram (for the histogram view and Tones mode)
+  // ---------------------------------------------------------------------------
+  function lightnessHistogram(L, A, B, mask, bins) {
+    bins = bins || 100;
+    const count = new Float64Array(bins), sa = new Float64Array(bins), sb = new Float64Array(bins);
+    for (let i = 0; i < L.length; i++) {
+      if (mask && !mask[i]) continue;
+      const k = Math.min(bins - 1, Math.max(0, Math.floor((L[i] / 100) * bins)));
+      count[k]++; sa[k] += A[i]; sb[k] += B[i];
+    }
+    const colors = [];
+    for (let k = 0; k < bins; k++) {
+      const l = ((k + 0.5) / bins) * 100;
+      colors.push(labToRgb(l, count[k] ? sa[k] / count[k] : 0, count[k] ? sb[k] / count[k] : 0));
+    }
+    return { bins, counts: Array.from(count), colors };
+  }
+
+  // Multi-level Otsu on a histogram: returns `levels - 1` thresholds in L units (0..100)
+  function multiOtsu(counts, levels) {
+    const n = counts.length;
+    levels = Math.max(2, Math.min(levels, 8));
+    const P = new Float64Array(n + 1), S = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) { P[i + 1] = P[i] + counts[i]; S[i + 1] = S[i] + counts[i] * i; }
+    // between-class score of bins [a, b)
+    const score = (a, b) => { const w = P[b] - P[a]; if (w <= 0) return 0; const m = S[b] - S[a]; return (m * m) / w; };
+    // DP: best[c][i] = best score splitting bins [0,i) into c classes
+    const best = [], arg = [];
+    for (let c = 0; c <= levels; c++) { best.push(new Float64Array(n + 1).fill(-Infinity)); arg.push(new Int32Array(n + 1)); }
+    best[0][0] = 0;
+    for (let c = 1; c <= levels; c++) {
+      for (let i = c; i <= n; i++) {
+        for (let j = c - 1; j < i; j++) {
+          if (best[c - 1][j] === -Infinity) continue;
+          const v = best[c - 1][j] + score(j, i);
+          if (v > best[c][i]) { best[c][i] = v; arg[c][i] = j; }
+        }
+      }
+    }
+    const cuts = [];
+    let i = n;
+    for (let c = levels; c > 1; c--) { i = arg[c][i]; cuts.unshift(i); }
+    return cuts.map((b) => (b / n) * 100);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Texture estimate -> automatic smoothing
+  // Measures how much fine texture (stipple, paper grain, noise) the image has:
+  // the 75th percentile of |L - blur(L)|. Clean graphics ~0.4, photos ~0.5-1, paper texture ~2.5,
+  // stipple ~5.6. Returned as a blur sigma in working pixels.
+  // ---------------------------------------------------------------------------
+  function estimateSmoothingPx(L, w, h) {
+    const blurred = gaussianBlur(L, w, h, 2);
+    const d = new Float32Array(L.length);
+    for (let i = 0; i < d.length; i++) d[i] = Math.abs(L[i] - blurred[i]);
+    const texture = percentile(d, 0.75);
+    return { texture, sigmaPx: Math.min(3, Math.max(0.5, 0.35 * texture)) };
+  }
+
+  // Is color c (roughly) a blend of colors a and b? Edge pixels between two areas look like this.
+  function isBlendOf(c, a, b) {
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if (len2 < 1) return false;
+    const t = ((c[0] - a[0]) * ab[0] + (c[1] - a[1]) * ab[1] + (c[2] - a[2]) * ab[2]) / len2;
+    if (t < 0.1 || t > 0.9) return false;
+    const p = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
+    return deltaE(c, p) < Math.max(6, 0.15 * Math.sqrt(len2));
+  }
+
+  // Colors whose pixels sit mostly on edges AND that look like a blend of two other colors
+  // are halos (e.g. the light ring around white stars on olive). Returns their indexes.
+  function findHaloColors(labels, edgeMask, palette, locked) {
+    const k = palette.length;
+    const total = new Float64Array(k), onEdge = new Float64Array(k);
+    for (let i = 0; i < labels.length; i++) { total[labels[i]]++; if (edgeMask[i]) onEdge[labels[i]]++; }
+    const halos = [];
+    for (let j = 0; j < k; j++) {
+      if (locked[j] || total[j] === 0) continue;
+      if (onEdge[j] / total[j] < 0.55) continue;
+      let blend = false;
+      for (let a = 0; a < k && !blend; a++) {
+        if (a === j || halos.includes(a)) continue;
+        for (let b = a + 1; b < k && !blend; b++) {
+          if (b === j || halos.includes(b)) continue;
+          if (isBlendOf(palette[j], palette[a], palette[b])) blend = true;
+        }
+      }
+      if (blend) halos.push(j);
+    }
+    return halos;
+  }
+
+  EVT.color = {
+    estimateSmoothingPx, isBlendOf, findHaloColors,
+    rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, gaussianBlur, gradientMagnitude, percentile,
+    labHistogram, kmeans, mergeClusters, deltaE, assignNearest, assignByLightness, majorityFilter,
+    labelAreas, labelMeans, lightnessHistogram, multiOtsu,
+  };
+});

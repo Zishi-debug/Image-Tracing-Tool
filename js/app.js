@@ -9,7 +9,7 @@
 //   mm  – what designers and production think in.
 
 (function () {
-  const VERSION = "0.1.0";
+  const VERSION = "0.2.0";
   const MM_PER_INCH = 25.4;
   const PT_PER_INCH = 72;
   const DEFAULT_PPI = 72;
@@ -102,6 +102,16 @@
     zoomText: $("zoomLevel"),
   });
 
+  // Step 2: colors panel + worker
+  const colors = window.EVTColors.create({
+    viewport,
+    setBusy,
+    toast,
+    viewportEl,
+    getSourceCanvas: () => $("sourceCanvas"),
+  });
+  let lastPpi = null;
+
   $("zoomIn").addEventListener("click", () => viewport.zoomBy(1.1));
   $("zoomOut").addEventListener("click", () => viewport.zoomBy(0.9));
   $("zoomReset").addEventListener("click", () => viewport.resetView());
@@ -162,7 +172,9 @@
       $("ppiMode").value = "auto";
 
       $("emptyState").classList.add("hidden");
+      lastPpi = effectivePpi();
       applySize({ refit: true });
+      colors.onImageLoaded(ctx.getImageData(0, 0, pxWidth, pxHeight), lastPpi / MM_PER_INCH);
       toast(ppi ? `Loaded ${state.image.name} (${fmtPpi(ppi)} ppi from file)` : `Loaded ${state.image.name} (72 ppi assumed)`);
     } catch (err) {
       console.error(err);
@@ -283,8 +295,15 @@
     sourceCanvas.style.height = `${hPt}px`;
     $("layerStack").style.width = `${wPt}px`;
     $("layerStack").style.height = `${hPt}px`;
+    colors.setDisplaySize(wPt, hPt);
     viewport.setContentSize(wPt, hPt);
     if (refit) viewport.resetView();
+
+    // A different ppi changes the real size, so smoothing (in mm) means something else: run again
+    if (lastPpi !== null && ppi !== lastPpi) {
+      lastPpi = ppi;
+      colors.onPxPerMmChanged(ppi / MM_PER_INCH);
+    }
   }
 
   $("ppiMode").addEventListener("change", (e) => {
@@ -392,6 +411,7 @@
       display: {
         originalOpacity: parseFloat($("originalOpacity").value),
       },
+      colors: colors.collectSettings(),
       reference: {
         show: $("showRefToggle").checked,
         opacity: parseFloat($("refOpacity").value),
@@ -427,6 +447,7 @@
       viewport.setReference({ x: r.x, y: r.y, scale: r.scale });
     }
     applySize({ refit: true });
+    if (s.colors) colors.applySettings(s.colors);
     toast("Settings loaded.");
   }
 
@@ -479,5 +500,6 @@
     },
     viewport,
     toast,
+    colors,
   };
 })();

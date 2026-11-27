@@ -29,3 +29,10 @@ html = html.replace(/<script\s+src="(?!https?:)([^"]+\.js)"><\/script>/g, (tag, 
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(outFile, html);
 console.log(`Built ${path.relative(root, outFile)} (${(html.length / 1024).toFixed(1)} KB)`);
+
+// Keep the copy in the project root up to date as well (handy download link on GitHub)
+const rootCopy = path.join(root, "EVT.html");
+if (fs.existsSync(rootCopy)) {
+  fs.writeFileSync(rootCopy, html);
+  console.log("Updated EVT.html in the project root");
+}
