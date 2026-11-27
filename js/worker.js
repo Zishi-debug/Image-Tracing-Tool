@@ -37,26 +37,36 @@
         working: {
           key, width: nw, height: nh, pxPerMm: workPxPerMm, ...lab,
           texture: auto.texture,
-          autoSmoothingMm: Math.round((auto.sigmaPx / workPxPerMm) * 100) / 100,
+          // blur that only removes fine texture (stipple, grain, noise); measured from the image
+          textureSigmaPx: auto.sigmaPx,
+          // default edge-preserving smoothing: at least 0.8 mm (embroidery cannot show smaller detail)
+          autoSmoothingMm: Math.round(Math.max(0.8, (3 * auto.sigmaPx) / workPxPerMm) * 100) / 100,
         },
       };
       return cache.working;
     }
 
-    // Stage 2: smoothing, gradient, flat-pixel mask, histograms
     function smoothingMmFor(params, working) {
       return params.smoothingMm === "auto" ? working.autoSmoothingMm : Number(params.smoothingMm) || 0;
     }
 
+    // Stage 2: smoothing, gradient, flat-pixel mask, histograms
+    //   a) a small blur removes only fine texture (stipple, paper grain, JPEG noise)
+    //   b) edge-preserving smoothing evens out areas but stops at real edges (no color bleeding,
+    //      no rings of in-between color along boundaries)
     function getSmoothed(params, working) {
       const smoothingMm = smoothingMmFor(params, working);
-      const key = `${working.key}|${smoothingMm}`;
+      const edge = Number(params.edgeSensitivity) || 20;
+      const key = `${working.key}|${smoothingMm}|${edge}`;
       if (cache.smoothed && cache.smoothed.key === key) return cache.smoothed;
       const { width: w, height: h } = working;
-      const sigma = smoothingMm * working.pxPerMm;
-      const L = C.gaussianBlur(working.L, w, h, sigma);
-      const A = C.gaussianBlur(working.A, w, h, sigma);
-      const B = C.gaussianBlur(working.B, w, h, sigma);
+      const t = working.textureSigmaPx;
+      const pre = {
+        L: C.gaussianBlur(working.L, w, h, t),
+        A: C.gaussianBlur(working.A, w, h, t),
+        B: C.gaussianBlur(working.B, w, h, t),
+      };
+      const { L, A, B } = C.rollingGuidanceSmooth(pre.L, pre.A, pre.B, w, h, smoothingMm * working.pxPerMm, edge, 2);
       const grad = C.gradientMagnitude(L, A, B, w, h);
       // "Flat" = the calmest 70 % of pixels (and anything below 2 ΔE/px). Edge pixels hold
       // in-between colors and are left out of the histogram.
@@ -64,7 +74,7 @@
       const flat = new Uint8Array(w * h);
       for (let i = 0; i < flat.length; i++) flat[i] = grad[i] <= limit ? 1 : 0;
       cache.smoothed = {
-        key, L, A, B, flat,
+        key, L, A, B, flat, grad, flatLimit: limit,
         labHist: null,
         lHistFlat: C.lightnessHistogram(L, A, B, flat, 100),
         lHistAll: C.lightnessHistogram(L, A, B, null, 100),
@@ -104,6 +114,8 @@
       const smoothed = getSmoothed(p, working);
       const t2 = now();
       const { width: w, height: h } = working;
+      // how far to look across an edge for the calm area on each side (the width of a blurred edge)
+      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * working.textureSigmaPx) + 3));
 
       let paletteLab, lockedFlags, labels, thresholds = null;
       if (p.mode === "tones") {
@@ -113,6 +125,8 @@
           ? p.tones.thresholds.slice().sort((a, b) => a - b)
           : C.multiOtsu(hist.counts, levels);
         labels = C.assignByLightness(smoothed.L, thresholds);
+        const toneMeans = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
+        labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
         labels = C.majorityFilter(labels, w, h, levels, 2);
         paletteLab = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
         lockedFlags = paletteLab.map(() => false);
@@ -127,6 +141,7 @@
         lockedFlags = items.map((it) => it.locked);
         const assign = (pal) => {
           let lab = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, pal);
+          lab = C.removeEdgeRings(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, smoothed.grad, smoothed.flatLimit, ringWalk);
           lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
           return C.majorityFilter(lab, w, h, pal.length, 2);
         };

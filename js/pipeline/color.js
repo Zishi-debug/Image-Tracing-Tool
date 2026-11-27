@@ -189,6 +189,128 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Edge-preserving smoothing: Domain Transform, recursive filter (Gastal & Oliveira 2011).
+  // Smooths inside areas (fur blotches, uneven shading) but stops at real edges, so colors do not
+  // bleed across a boundary and no "ring" of in-between color forms along it.
+  //   sigmaS: how far to smooth, in pixels
+  //   sigmaR: edge sensitivity in ΔE: steps in color much bigger than this are treated as edges
+  // Cost is linear in the number of pixels, independent of sigmaS.
+  // ---------------------------------------------------------------------------
+  // guide (optional): edges are taken from this image instead of the input (joint filtering)
+  const DT_Q = 8; // color differences are quantised to 1/8 ΔE for a lookup table of weights
+  const DT_MAX = 4095;
+  function edgeAwareSmooth(L, A, B, w, h, sigmaS, sigmaR, iterations, guide) {
+    iterations = iterations || 3;
+    const n = w * h;
+    const outL = L.slice(), outA = A.slice(), outB = B.slice();
+    if (!(sigmaS > 0.5)) return { L: outL, A: outA, B: outB };
+    const ratio = sigmaS / Math.max(1, sigmaR);
+    const G = guide || { L, A, B };
+    const gL = G.L, gA = G.A, gB = G.B;
+    // Color step between neighbours in the guide, horizontal and vertical (quantised)
+    const qH = new Uint16Array(n), qV = new Uint16Array(n);
+    for (let y = 0; y < h; y++) {
+      for (let x = 1; x < w; x++) {
+        const i = y * w + x;
+        const d = Math.abs(gL[i] - gL[i - 1]) + Math.abs(gA[i] - gA[i - 1]) + Math.abs(gB[i] - gB[i - 1]);
+        qH[i] = Math.min(DT_MAX, Math.round(d * DT_Q));
+      }
+    }
+    for (let i = w; i < n; i++) {
+      const d = Math.abs(gL[i] - gL[i - w]) + Math.abs(gA[i] - gA[i - w]) + Math.abs(gB[i] - gB[i - w]);
+      qV[i] = Math.min(DT_MAX, Math.round(d * DT_Q));
+    }
+    const planes = [outL, outA, outB];
+    const lut = new Float32Array(DT_MAX + 1);
+    for (let it = 0; it < iterations; it++) {
+      const sigmaH = (sigmaS * Math.sqrt(3) * Math.pow(2, iterations - (it + 1))) / Math.sqrt(Math.pow(4, iterations) - 1);
+      const lnA = -Math.SQRT2 / sigmaH;
+      // weight = a^(1 + ratio * diff)
+      for (let q = 0; q <= DT_MAX; q++) lut[q] = Math.exp(lnA * (1 + (ratio * q) / DT_Q));
+      for (const P of planes) {
+        // horizontal: left->right, right->left
+        for (let y = 0; y < h; y++) {
+          const row = y * w;
+          for (let x = 1; x < w; x++) { const i = row + x; P[i] += lut[qH[i]] * (P[i - 1] - P[i]); }
+          for (let x = w - 2; x >= 0; x--) { const i = row + x; P[i] += lut[qH[i + 1]] * (P[i + 1] - P[i]); }
+        }
+        // vertical: top->bottom, bottom->top
+        for (let i = w; i < n; i++) P[i] += lut[qV[i]] * (P[i - w] - P[i]);
+        for (let i = n - w - 1; i >= 0; i--) P[i] += lut[qV[i + w]] * (P[i + w] - P[i]);
+      }
+    }
+    return { L: outL, A: outA, B: outB };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rolling guidance filter (Zhang et al. 2014) built on the domain transform above.
+  //   1. a Gaussian blur of size sigmaS wipes out every structure smaller than that
+  //      (stipple dots, fur strands, blotches, grain)
+  //   2. the ORIGINAL image is then filtered again and again using the previous result as the guide:
+  //      only edges that survive in the guide (large shapes) are kept, and they come back sharp.
+  // Result: calm areas, crisp outlines, no band of in-between color, soft shading kept.
+  // ---------------------------------------------------------------------------
+  function rollingGuidanceSmooth(L, A, B, w, h, sigmaS, sigmaR, rounds) {
+    rounds = rounds || 4;
+    if (!(sigmaS > 0.5)) return { L: L.slice(), A: A.slice(), B: B.slice() };
+    let guide = { L: gaussianBlur(L, w, h, sigmaS), A: gaussianBlur(A, w, h, sigmaS), B: gaussianBlur(B, w, h, sigmaS) };
+    for (let r = 0; r < rounds; r++) {
+      guide = edgeAwareSmooth(L, A, B, w, h, sigmaS, sigmaR, 2, guide);
+    }
+    return guide;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ring removal. A boundary between two areas still has a thin band of in-between color. When the
+  // palette has a color close to that blend (e.g. lavender between cream and blue), the band becomes
+  // a ring around the shape. For each pixel on an edge, walk across the edge (along the gradient) to
+  // the calm area on each side. If the pixel's color is a blend of those two sides, it joins the side
+  // it is closer to, so the boundary becomes one clean cut. Real thin lines are not a blend of their
+  // two sides (an orange line between cream and cream) and stay.
+  // ---------------------------------------------------------------------------
+  function removeEdgeRings(labels, L, A, B, w, h, palette, grad, flatLimit, maxWalk) {
+    const out = Uint8Array.from(labels);
+    const k = palette.length;
+    if (k < 3) return out;
+    maxWalk = maxWalk || 8;
+    const P = [L, A, B];
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        if (grad[i] <= flatLimit) continue;
+        // gradient direction from the channel with the strongest change
+        let gx = 0, gy = 0, best = -1;
+        for (const C of P) {
+          const cx = C[i + 1] - C[i - 1], cy = C[i + w] - C[i - w];
+          const m = cx * cx + cy * cy;
+          if (m > best) { best = m; gx = cx; gy = cy; }
+        }
+        const len = Math.hypot(gx, gy);
+        if (len < 1e-6) continue;
+        const dx = gx / len, dy = gy / len;
+        const side = (sign) => {
+          for (let s = 1; s <= maxWalk; s++) {
+            const xx = Math.round(x + sign * dx * s), yy = Math.round(y + sign * dy * s);
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) return -1;
+            const q = yy * w + xx;
+            if (grad[q] <= flatLimit) return labels[q];
+          }
+          return -1;
+        };
+        const s1 = side(1), s2 = side(-1);
+        const j = labels[i];
+        if (s1 < 0 || s2 < 0 || s1 === s2 || j === s1 || j === s2) continue;
+        const pa = palette[s1], pb = palette[s2];
+        if (deltaE(pa, pb) < 12) continue;
+        if (!isBlendOf(palette[j], pa, pb, 0.05)) continue;
+        const c = [L[i], A[i], B[i]];
+        out[i] = deltaE(c, pa) <= deltaE(c, pb) ? s1 : s2;
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
   // Gradient magnitude (Sobel on all three Lab channels)
   // ---------------------------------------------------------------------------
   function gradientMagnitude(L, A, B, w, h) {
@@ -582,12 +704,13 @@
   }
 
   // Is color c (roughly) a blend of colors a and b? Edge pixels between two areas look like this.
-  function isBlendOf(c, a, b) {
+  function isBlendOf(c, a, b, margin) {
+    margin = margin == null ? 0.1 : margin;
     const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
     if (len2 < 1) return false;
     const t = ((c[0] - a[0]) * ab[0] + (c[1] - a[1]) * ab[1] + (c[2] - a[2]) * ab[2]) / len2;
-    if (t < 0.1 || t > 0.9) return false;
+    if (t < margin || t > 1 - margin) return false;
     const p = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
     return deltaE(c, p) < Math.max(6, 0.15 * Math.sqrt(len2));
   }
@@ -616,7 +739,7 @@
   }
 
   EVT.color = {
-    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels,
+    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, removeEdgeRings,
     rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, gaussianBlur, gradientMagnitude, percentile,
     labHistogram, kmeans, mergeClusters, deltaE, assignNearest, assignByLightness, majorityFilter,
     labelAreas, labelMeans, lightnessHistogram, multiOtsu,

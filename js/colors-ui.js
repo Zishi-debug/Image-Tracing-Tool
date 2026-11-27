@@ -19,7 +19,8 @@
       toneCount: 4,
       thresholds: null, // tones: user-dragged thresholds (L 0..100) or null = automatic
       smoothingAuto: true,
-      smoothingMm: 0.3,
+      smoothingMm: 0.8,
+      edgeSensitivity: 20,
       lockedColors: [], // auto mode: colors that must stay (locked or picked) [{lab}]
       manualPalette: null, // after delete / merge: the palette is fixed until "Re-detect"
       result: null, // last worker result
@@ -45,6 +46,7 @@
         maxPixels: 3e6,
         targetPxPerMm: 10,
         smoothingMm: s.smoothingAuto ? "auto" : s.smoothingMm,
+        edgeSensitivity: s.edgeSensitivity,
         mode: s.mode,
         colorCount: s.colorCount,
         similarity: s.similarity,
@@ -594,6 +596,11 @@
       $("smoothingAuto").checked = false;
       scheduleRun();
     });
+    pair("edgeSensitivity", "edgeSensitivity_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.edgeSensitivity = Math.min(60, Math.max(5, v));
+      scheduleRun();
+    });
     $("smoothingAuto").addEventListener("change", (e) => {
       s.smoothingAuto = e.target.checked;
       if (!s.smoothingAuto) s.smoothingMm = parseFloat($("smoothing").value) || 0;
@@ -642,6 +649,7 @@
         thresholds: s.mode === "tones" ? s.thresholds : null,
         smoothingAuto: s.smoothingAuto,
         smoothingMm: s.smoothingMm,
+        edgeSensitivity: s.edgeSensitivity,
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
         preview: { show: $("showColorPreview").checked, opacity: parseFloat($("colorPreviewOpacity").value) },
@@ -661,8 +669,10 @@
       s.thresholds = Array.isArray(c.thresholds) ? c.thresholds : null;
       s.smoothingAuto = c.smoothingAuto !== false;
       $("smoothingAuto").checked = s.smoothingAuto;
-      s.smoothingMm = Number(c.smoothingMm) || 0.3;
+      s.smoothingMm = Number(c.smoothingMm) || 0.8;
       setSmoothingInputs(s.smoothingMm);
+      s.edgeSensitivity = Number(c.edgeSensitivity) || 20;
+      $("edgeSensitivity").value = $("edgeSensitivity_slider").value = s.edgeSensitivity;
       s.lockedColors = Array.isArray(c.lockedColors) ? c.lockedColors : [];
       s.manualPalette = Array.isArray(c.manualPalette) ? c.manualPalette : null;
       if (c.preview) {
