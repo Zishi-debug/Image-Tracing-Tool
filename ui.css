@@ -245,4 +245,4 @@ img, svg, canvas { display: block; }
 .secondary-action-button.active { border-color: var(--primary); color: var(--primary); background: rgba(0, 84, 215, 0.06); }
 .secondary-action-button:disabled { opacity: 0.45; cursor: not-allowed; }
 .picking #viewport-container, .picking #viewport-container:active { cursor: crosshair; }
-#colorCanvas { image-rendering: auto; }
+#colorCanvas { image-rendering: pixelated; }

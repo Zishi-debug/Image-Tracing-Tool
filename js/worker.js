@@ -125,8 +125,12 @@
         }
         paletteLab = items.map((it) => it.c);
         lockedFlags = items.map((it) => it.locked);
-        labels = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, paletteLab);
-        labels = C.majorityFilter(labels, w, h, paletteLab.length, 2);
+        const assign = (pal) => {
+          let lab = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, pal);
+          lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
+          return C.majorityFilter(lab, w, h, pal.length, 2);
+        };
+        labels = assign(paletteLab);
         const autoPalette = !(p.palette && p.palette.length);
         // Remove halo colors (in-between colors that only exist along edges), then assign again
         if (autoPalette && paletteLab.length > 2) {
@@ -136,8 +140,7 @@
           if (halos.length) {
             paletteLab = paletteLab.filter((_, j) => !halos.includes(j));
             lockedFlags = lockedFlags.filter((_, j) => !halos.includes(j));
-            labels = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, paletteLab);
-            labels = C.majorityFilter(labels, w, h, paletteLab.length, 2);
+            labels = assign(paletteLab);
           }
         }
         // Unlocked colors become the true average of the pixels they cover (more faithful color)
