@@ -1024,6 +1024,18 @@ img, svg, canvas { display: block; }
 .picking #viewport-container, .picking #viewport-container:active { cursor: crosshair; }
 #colorCanvas { image-rendering: pixelated; }
 
+/* Eyedropper magnifier */
+.loupe {
+  position: fixed; left: 0; top: 0; z-index: 10001; pointer-events: none;
+  background: #fff; border-radius: 12px; padding: 8px;
+  box-shadow: 0 20px 25px -5px rgba(15, 23, 42, 0.25), 0 8px 10px -6px rgba(15, 23, 42, 0.15);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+}
+.loupe canvas { width: 150px; height: 150px; border-radius: 6px; image-rendering: pixelated; }
+.loupe-info { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; font-weight: 600; color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.loupe-swatch { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(15, 23, 42, 0.2); background: #fff; flex-shrink: 0; }
+
 </style>
 </head>
 
@@ -1199,6 +1211,7 @@ img, svg, canvas { display: block; }
                 <label class="toggle-label" for="showColorPreview">Color Preview</label>
                 <input checked class="checkbox" id="showColorPreview" type="checkbox" />
               </div>
+              <div class="hint">Hold <b>Space</b> to see the original. While picking a color the original is shown automatically.</div>
               <div class="stack-sm">
                 <div class="row">
                   <label class="small-section-label" for="colorPreviewOpacity">Preview Opacity</label>
@@ -2738,6 +2751,7 @@ img, svg, canvas { display: block; }
       hover: -1,
       picking: false,
     };
+    let peeking = false; // Space held: show the original
 
     const colorCanvas = $("colorCanvas");
     const histCanvas = $("histogramCanvas");
@@ -2835,7 +2849,8 @@ img, svg, canvas { display: block; }
     }
 
     function updatePreviewVisibility() {
-      const show = $("showColorPreview").checked && !!s.result;
+      // hidden while picking a color or while Space is held, so the original can be seen
+      const show = $("showColorPreview").checked && !!s.result && !s.picking && !peeking;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
     }
@@ -2983,13 +2998,38 @@ img, svg, canvas { display: block; }
 
     // -------------------------------------------------------------------------
     // Eyedropper
+    // While picking: the color preview is hidden and the original is shown at full opacity, and a
+    // magnifier next to the cursor shows the original pixels and the color that will be added.
+    // Dragging still pans and the wheel still zooms; only a click (no drag) picks.
     // -------------------------------------------------------------------------
+    const loupe = document.createElement("div");
+    loupe.className = "loupe hidden";
+    loupe.innerHTML = `<canvas width="150" height="150"></canvas>
+      <div class="loupe-info"><span class="loupe-swatch"></span><span class="loupe-text">Move over the image</span></div>`;
+    document.body.appendChild(loupe);
+    const loupeCanvas = loupe.querySelector("canvas");
+    const loupeSwatch = loupe.querySelector(".loupe-swatch");
+    const loupeText = loupe.querySelector(".loupe-text");
+    const LOUPE_PX = 15; // source pixels shown across the magnifier
+
+    let savedOriginalOpacity = null;
     function setPicking(on) {
+      if (s.picking === on) return;
       s.picking = on;
       document.body.classList.toggle("picking", on);
       $("eyedropperButton").classList.toggle("active", on);
-      viewport.setPanEnabled(!on);
-      if (on) toast("Click on the image to add that color. Press Esc to cancel.");
+      const src = getSourceCanvas();
+      if (on) {
+        // show the original clearly underneath
+        savedOriginalOpacity = src.style.opacity;
+        src.style.opacity = 1;
+        toast("Click on the image to add that color. Drag to pan, wheel to zoom, Esc to cancel.");
+      } else {
+        src.style.opacity = savedOriginalOpacity == null ? "" : savedOriginalOpacity;
+        savedOriginalOpacity = null;
+        loupe.classList.add("hidden");
+      }
+      updatePreviewVisibility();
     }
     $("eyedropperButton").addEventListener("click", () => {
       if (!s.result) return;
@@ -2999,11 +3039,95 @@ img, svg, canvas { display: block; }
       if (e.key === "Escape" && s.picking) setPicking(false);
     });
 
+    function pointerToUV(e) {
+      const rect = getSourceCanvas().getBoundingClientRect();
+      return { u: (e.clientX - rect.left) / rect.width, v: (e.clientY - rect.top) / rect.height };
+    }
+
+    // Magnifier
+    let loupeFrame = 0, lastMove = null, sampleBusy = false, sampleWanted = null;
+    function drawLoupe() {
+      loupeFrame = 0;
+      const e = lastMove;
+      if (!e || !s.picking) return;
+      const { u, v } = pointerToUV(e);
+      if (u < 0 || u > 1 || v < 0 || v > 1) {
+        loupe.classList.add("hidden");
+        return;
+      }
+      loupe.classList.remove("hidden");
+      // keep the magnifier on screen, offset from the cursor
+      const lw = 166, lh = 196;
+      let x = e.clientX + 24, y = e.clientY + 24;
+      if (x + lw > window.innerWidth) x = e.clientX - lw - 24;
+      if (y + lh > window.innerHeight) y = e.clientY - lh - 24;
+      loupe.style.transform = `translate(${x}px, ${y}px)`;
+
+      const src = getSourceCanvas();
+      const cx = Math.floor(u * src.width), cy = Math.floor(v * src.height);
+      const half = Math.floor(LOUPE_PX / 2);
+      const ctx = loupeCanvas.getContext("2d");
+      const size = loupeCanvas.width, cell = size / LOUPE_PX;
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = "#f1f4f6";
+      ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(src, cx - half, cy - half, LOUPE_PX, LOUPE_PX, 0, 0, size, size);
+      // centre pixel outline + crosshair
+      const c0 = half * cell;
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.strokeRect(c0 - 0.5, c0 - 0.5, cell + 1, cell + 1);
+      ctx.strokeStyle = "rgba(15,23,42,0.9)";
+      ctx.strokeRect(c0 + 0.5, c0 + 0.5, cell - 1, cell - 1);
+      ctx.strokeStyle = "rgba(15,23,42,0.35)";
+      ctx.beginPath();
+      ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, c0 - 1);
+      ctx.moveTo(size / 2, c0 + cell + 1); ctx.lineTo(size / 2, size);
+      ctx.moveTo(0, size / 2); ctx.lineTo(c0 - 1, size / 2);
+      ctx.moveTo(c0 + cell + 1, size / 2); ctx.lineTo(size, size / 2);
+      ctx.stroke();
+
+      requestSample(u, v);
+    }
+
+    // The color that will be added comes from the smoothed image in the worker (an area average,
+    // so stipple or grain does not give a random dot color). Only one request at a time.
+    async function requestSample(u, v) {
+      sampleWanted = { u, v };
+      if (sampleBusy) return;
+      sampleBusy = true;
+      while (sampleWanted) {
+        const q = sampleWanted;
+        sampleWanted = null;
+        try {
+          const res = await worker.sample(q.u, q.v);
+          if (res && res.rgb && s.picking) {
+            loupeSwatch.style.background = hex(res.rgb);
+            loupeText.textContent = `Will add ${hex(res.rgb)}`;
+          }
+        } catch (err) {
+          break;
+        }
+      }
+      sampleBusy = false;
+    }
+
+    viewportEl.addEventListener("mousemove", (e) => {
+      if (!s.picking) return;
+      lastMove = e;
+      if (!loupeFrame) loupeFrame = requestAnimationFrame(drawLoupe);
+    });
+    viewportEl.addEventListener("mouseleave", () => loupe.classList.add("hidden"));
+
+    let downAt = null;
+    viewportEl.addEventListener("mousedown", (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+
     viewportEl.addEventListener("click", async (e) => {
       if (!s.picking) return;
-      const rect = getSourceCanvas().getBoundingClientRect();
-      const u = (e.clientX - rect.left) / rect.width;
-      const v = (e.clientY - rect.top) / rect.height;
+      // a drag (pan) is not a pick
+      if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
+      if (e.target.closest("button, input")) return;
+      const { u, v } = pointerToUV(e);
       if (u < 0 || u > 1 || v < 0 || v > 1) return;
       setPicking(false);
       const res = await worker.sample(u, v);
@@ -3013,6 +3137,27 @@ img, svg, canvas { display: block; }
       else s.lockedColors.push({ lab });
       toast(`Added ${hex(res.rgb)} (locked).`);
       scheduleRun(0);
+    });
+
+    // Hold Space to look at the original (any time, not only while picking)
+    function isTyping(e) {
+      const t = e.target;
+      return t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    }
+    window.addEventListener("keydown", (e) => {
+      if (e.code !== "Space" || isTyping(e)) return;
+      e.preventDefault();
+      if (peeking) return;
+      peeking = true;
+      updatePreviewVisibility();
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.code !== "Space" || !peeking) return;
+      peeking = false;
+      updatePreviewVisibility();
+    });
+    window.addEventListener("blur", () => {
+      if (peeking) { peeking = false; updatePreviewVisibility(); }
     });
 
     // -------------------------------------------------------------------------

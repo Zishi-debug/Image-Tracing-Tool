@@ -246,3 +246,15 @@ img, svg, canvas { display: block; }
 .secondary-action-button:disabled { opacity: 0.45; cursor: not-allowed; }
 .picking #viewport-container, .picking #viewport-container:active { cursor: crosshair; }
 #colorCanvas { image-rendering: pixelated; }
+
+/* Eyedropper magnifier */
+.loupe {
+  position: fixed; left: 0; top: 0; z-index: 10001; pointer-events: none;
+  background: #fff; border-radius: 12px; padding: 8px;
+  box-shadow: 0 20px 25px -5px rgba(15, 23, 42, 0.25), 0 8px 10px -6px rgba(15, 23, 42, 0.15);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+}
+.loupe canvas { width: 150px; height: 150px; border-radius: 6px; image-rendering: pixelated; }
+.loupe-info { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; font-weight: 600; color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.loupe-swatch { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(15, 23, 42, 0.2); background: #fff; flex-shrink: 0; }
