@@ -53,8 +53,11 @@
         $("saveSvgButton").disabled = false;
         return res;
       } catch (err) {
+        // A request from the previous image can arrive just after a new image was loaded:
+        // nothing to do, the new color map triggers a fresh build.
+        if (/Nothing to vectorize/.test(err.message)) return null;
         console.error(err);
-        if (!/Nothing to vectorize/.test(err.message)) toast("Could not build paths: " + err.message.split("\n")[0]);
+        toast("Could not build paths: " + err.message.split("\n")[0]);
         return null;
       } finally {
         running = false;
