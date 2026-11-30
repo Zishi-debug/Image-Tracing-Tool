@@ -10,7 +10,7 @@
 //
 //   3. smooth edges: wiggles in outlines smaller than "Smooth Edges" are removed
 // Returns the cleaned labels plus a mask of what was (or, when cleanup is off, would be) changed:
-//   1 = too thin, 2 = too small, 3 = edge smoothed.
+//   1 = too thin, 2 = too small, 3 = edge smoothed, 4 = removed by hand.
 
 (self.EVTModules = self.EVTModules || []).push(function cleanupModule(EVT) {
   "use strict";
@@ -277,8 +277,54 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 4. Areas removed by hand: the connected area under each clicked point is given to the neighbouring
+  //    color it shares the longest border with. Works whether Clean Up is on or off.
+  // ---------------------------------------------------------------------------
+  function removeAreasAt(labels, w, h, k, points, mark) {
+    if (!points || !points.length) return { labels, removed: 0 };
+    const out = Uint8Array.from(labels);
+    const n = w * h;
+    const seen = new Int32Array(n).fill(-1);
+    const stack = new Int32Array(n);
+    const border = new Float64Array(k);
+    let removed = 0;
+    points.forEach((pt, pi) => {
+      const x0 = Math.min(w - 1, Math.max(0, Math.round(pt.u * w)));
+      const y0 = Math.min(h - 1, Math.max(0, Math.round(pt.v * h)));
+      const s0 = y0 * w + x0;
+      const lab = out[s0];
+      // flood fill the area under the point (on the current labels, so earlier removals count)
+      const pixels = [];
+      let top = 0;
+      stack[top++] = s0;
+      seen[s0] = pi;
+      border.fill(0);
+      while (top > 0) {
+        const p = stack[--top];
+        pixels.push(p);
+        const x = p % w;
+        const nb = [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p >= w ? p - w : -1, p < n - w ? p + w : -1];
+        for (const q of nb) {
+          if (q < 0) continue;
+          if (out[q] === lab) {
+            if (seen[q] !== pi) { seen[q] = pi; stack[top++] = q; }
+          } else {
+            border[out[q]]++;
+          }
+        }
+      }
+      let best = -1;
+      for (let c = 0; c < k; c++) if (c !== lab && border[c] > 0 && (best < 0 || border[c] > border[best])) best = c;
+      if (best < 0) return; // the whole image is one area: nothing to merge into
+      for (const p of pixels) { out[p] = best; if (mark) mark[p] = 4; }
+      removed++;
+    });
+    return { labels: out, removed };
+  }
+
+  // ---------------------------------------------------------------------------
   // Full cleanup
-  //   params: { enabled, minAreaMm2, minWidthMm, smoothEdgesMm, keepPoints: [{u, v}] }
+  //   params: { enabled, minAreaMm2, minWidthMm, smoothEdgesMm, keepPoints: [{u, v}], removePoints: [{u, v}] }
   // ---------------------------------------------------------------------------
   function cleanup(labels, w, h, pxPerMm, palette, params) {
     const k = palette.length;
@@ -341,8 +387,21 @@
       for (let i = 0; i < out.length; i++) if (out[i] !== labels[i]) { changed++; if (!problems[i]) problems[i] = 2; }
       stats = { regionsBefore: before.count, regionsAfter: after.count, smallAreas: smallCount, changedPixels: changed };
     }
+    // 4) areas removed by hand (also when Clean Up is off)
+    let removedAreas = 0;
+    if (params.removePoints && params.removePoints.length) {
+      const rem = removeAreasAt(out, w, h, k, params.removePoints, problems);
+      out = rem.labels;
+      removedAreas = rem.removed;
+      const after = connectedRegions(out, w, h);
+      let changed = 0;
+      for (let i = 0; i < out.length; i++) if (out[i] !== labels[i]) changed++;
+      stats.regionsAfter = after.count;
+      stats.changedPixels = changed;
+    }
+    stats.removedAreas = removedAreas;
     // smallest remaining area (mm²), for the summary
-    const final = params.enabled ? connectedRegions(out, w, h) : before;
+    const final = params.enabled || removedAreas ? connectedRegions(out, w, h) : before;
     let smallest = Infinity;
     for (const a of final.areas) smallest = Math.min(smallest, a);
     stats.smallestAreaMm2 = smallest / (pxPerMm * pxPerMm);
@@ -350,5 +409,5 @@
     return { labels: out, problems, stats };
   }
 
-  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, cleanup };
+  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, removeAreasAt, cleanup };
 });

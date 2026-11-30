@@ -1040,6 +1040,7 @@ img, svg, canvas { display: block; }
 .palette-actions.two { grid-template-columns: 1fr 1fr; }
 #problemCanvas { image-rendering: pixelated; pointer-events: none; }
 .keeping #viewport-container, .keeping #viewport-container:active { cursor: copy; }
+.removing #viewport-container, .removing #viewport-container:active { cursor: crosshair; }
 
 /* ---------- Step 4: Vector ---------- */
 #vectorCanvas { pointer-events: none; image-rendering: auto; }
@@ -1133,7 +1134,7 @@ img, svg, canvas { display: block; }
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.3-step4</span>
+          <span class="mono">v0.4.4-step4</span>
         </div>
       </section>
 
@@ -1445,8 +1446,9 @@ img, svg, canvas { display: block; }
                   <b>Min Area</b>: smaller areas are merged into the neighbour they share the longest border with.<br>
                   <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br>
                   <b>Smooth Edges</b>: wiggles in outlines smaller than this are smoothed away.<br><br>
-                  <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br><br>
-                  Show in Red: red = too small, orange = too thin, purple = edge smoothed.
+                  <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br>
+                  <b>Remove Area</b>: click an unwanted area; it joins the color it shares the longest border with.<br><br>
+                  Show in Red: red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand.
                 </span>
               </span>
             </div>
@@ -1494,16 +1496,23 @@ img, svg, canvas { display: block; }
                 <label class="toggle-label" for="cleanupHighlight">Show in Red</label>
                 <input class="checkbox" id="cleanupHighlight" type="checkbox" />
               </div>
-              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed).</div>
+              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand).</div>
 
               <div class="palette-actions two">
-                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click an area on the image to always keep it">
+                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click areas on the image to always keep them">
                   <i data-icon="lock" class="icon-sm"></i>Keep Area
+                </button>
+                <button type="button" class="secondary-action-button compact" id="removeAreaButton" title="Click areas on the image to remove them (they join the color around them)">
+                  <i data-icon="trash" class="icon-sm"></i>Remove Area
                 </button>
                 <button type="button" class="secondary-action-button compact" id="clearKeptButton" title="Forget all kept areas" disabled>
                   <i data-icon="close" class="icon-sm"></i><span id="clearKeptText">Clear Kept</span>
                 </button>
+                <button type="button" class="secondary-action-button compact" id="clearRemovedButton" title="Bring back all removed areas" disabled>
+                  <i data-icon="refresh" class="icon-sm"></i><span id="clearRemovedText">Clear Removed</span>
+                </button>
               </div>
+              <div class="hint">Keep / Remove stay on so you can click several areas; Esc to stop, Ctrl+Z to undo. Removing works even when Clean Up is off. Markers show while the pointer is over this panel.</div>
 
               <div class="hint mono" id="cleanupStatus"></div>
             </div>
@@ -2961,7 +2970,7 @@ img, svg, canvas { display: block; }
 //
 //   3. smooth edges: wiggles in outlines smaller than "Smooth Edges" are removed
 // Returns the cleaned labels plus a mask of what was (or, when cleanup is off, would be) changed:
-//   1 = too thin, 2 = too small, 3 = edge smoothed.
+//   1 = too thin, 2 = too small, 3 = edge smoothed, 4 = removed by hand.
 
 (self.EVTModules = self.EVTModules || []).push(function cleanupModule(EVT) {
   "use strict";
@@ -3228,8 +3237,54 @@ img, svg, canvas { display: block; }
   }
 
   // ---------------------------------------------------------------------------
+  // 4. Areas removed by hand: the connected area under each clicked point is given to the neighbouring
+  //    color it shares the longest border with. Works whether Clean Up is on or off.
+  // ---------------------------------------------------------------------------
+  function removeAreasAt(labels, w, h, k, points, mark) {
+    if (!points || !points.length) return { labels, removed: 0 };
+    const out = Uint8Array.from(labels);
+    const n = w * h;
+    const seen = new Int32Array(n).fill(-1);
+    const stack = new Int32Array(n);
+    const border = new Float64Array(k);
+    let removed = 0;
+    points.forEach((pt, pi) => {
+      const x0 = Math.min(w - 1, Math.max(0, Math.round(pt.u * w)));
+      const y0 = Math.min(h - 1, Math.max(0, Math.round(pt.v * h)));
+      const s0 = y0 * w + x0;
+      const lab = out[s0];
+      // flood fill the area under the point (on the current labels, so earlier removals count)
+      const pixels = [];
+      let top = 0;
+      stack[top++] = s0;
+      seen[s0] = pi;
+      border.fill(0);
+      while (top > 0) {
+        const p = stack[--top];
+        pixels.push(p);
+        const x = p % w;
+        const nb = [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p >= w ? p - w : -1, p < n - w ? p + w : -1];
+        for (const q of nb) {
+          if (q < 0) continue;
+          if (out[q] === lab) {
+            if (seen[q] !== pi) { seen[q] = pi; stack[top++] = q; }
+          } else {
+            border[out[q]]++;
+          }
+        }
+      }
+      let best = -1;
+      for (let c = 0; c < k; c++) if (c !== lab && border[c] > 0 && (best < 0 || border[c] > border[best])) best = c;
+      if (best < 0) return; // the whole image is one area: nothing to merge into
+      for (const p of pixels) { out[p] = best; if (mark) mark[p] = 4; }
+      removed++;
+    });
+    return { labels: out, removed };
+  }
+
+  // ---------------------------------------------------------------------------
   // Full cleanup
-  //   params: { enabled, minAreaMm2, minWidthMm, smoothEdgesMm, keepPoints: [{u, v}] }
+  //   params: { enabled, minAreaMm2, minWidthMm, smoothEdgesMm, keepPoints: [{u, v}], removePoints: [{u, v}] }
   // ---------------------------------------------------------------------------
   function cleanup(labels, w, h, pxPerMm, palette, params) {
     const k = palette.length;
@@ -3292,8 +3347,21 @@ img, svg, canvas { display: block; }
       for (let i = 0; i < out.length; i++) if (out[i] !== labels[i]) { changed++; if (!problems[i]) problems[i] = 2; }
       stats = { regionsBefore: before.count, regionsAfter: after.count, smallAreas: smallCount, changedPixels: changed };
     }
+    // 4) areas removed by hand (also when Clean Up is off)
+    let removedAreas = 0;
+    if (params.removePoints && params.removePoints.length) {
+      const rem = removeAreasAt(out, w, h, k, params.removePoints, problems);
+      out = rem.labels;
+      removedAreas = rem.removed;
+      const after = connectedRegions(out, w, h);
+      let changed = 0;
+      for (let i = 0; i < out.length; i++) if (out[i] !== labels[i]) changed++;
+      stats.regionsAfter = after.count;
+      stats.changedPixels = changed;
+    }
+    stats.removedAreas = removedAreas;
     // smallest remaining area (mm²), for the summary
-    const final = params.enabled ? connectedRegions(out, w, h) : before;
+    const final = params.enabled || removedAreas ? connectedRegions(out, w, h) : before;
     let smallest = Infinity;
     for (const a of final.areas) smallest = Math.min(smallest, a);
     stats.smallestAreaMm2 = smallest / (pxPerMm * pxPerMm);
@@ -3301,7 +3369,7 @@ img, svg, canvas { display: block; }
     return { labels: out, problems, stats };
   }
 
-  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, cleanup };
+  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, removeAreasAt, cleanup };
 });
 
 </script>
@@ -4132,9 +4200,11 @@ img, svg, canvas { display: block; }
       selected: new Set(),
       hover: -1,
       picking: false,
-      keepPicking: false,
+      areaTool: null, // "keep" | "remove": clicking the image keeps / removes the area under the cursor
+      cleanupFocus: false, // pointer over the Cleanup panel: show the keep/remove markers
+      manualHistory: [], // order of keep/remove clicks, for Ctrl+Z
       problems: null, // Uint8Array: 1 = too thin, 2 = too small
-      cleanup: { enabled: false, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], highlight: false },
+      cleanup: { enabled: false, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], removePoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
@@ -4177,6 +4247,7 @@ img, svg, canvas { display: block; }
           minWidthMm: s.cleanup.minWidthMm,
           smoothEdgesMm: s.cleanup.smoothEdgesMm,
           keepPoints: s.cleanup.keepPoints,
+          removePoints: s.cleanup.removePoints,
         },
       };
     }
@@ -4265,7 +4336,7 @@ img, svg, canvas { display: block; }
       const show = !suppressed && !!s.result && !vectorShowing;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
-      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || s.cleanup.keepPoints.length > 0);
+      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || (markersVisible() && hasMarkers()));
       problemCanvas.classList.toggle("hidden", !showProblems);
     }
 
@@ -4289,27 +4360,40 @@ img, svg, canvas { display: block; }
           if (!v) continue;
           if (v === 1) { d[p] = 255; d[p + 1] = 140; d[p + 2] = 0; } // too thin: orange
           else if (v === 3) { d[p] = 150; d[p + 1] = 60; d[p + 2] = 220; } // edge smoothed: purple
+          else if (v === 4) { d[p] = 20; d[p + 1] = 110; d[p + 2] = 255; } // removed by hand: blue
           else { d[p] = 230; d[p + 1] = 20; d[p + 2] = 40; } // too small: red
           d[p + 3] = 235;
         }
         ctx.putImageData(img, 0, 0);
       }
-      // kept areas: small blue rings where the user clicked
-      const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
-      s.cleanup.keepPoints.forEach((pt) => {
-        const x = pt.u * res.width, y = pt.v * res.height;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.lineWidth = Math.max(2, r / 3);
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.lineWidth = Math.max(1, r / 5);
-        ctx.strokeStyle = "#0054d7";
-        ctx.stroke();
-      });
+      // keep / remove markers: only while the Cleanup panel is in use (pointer over it, or a tool is on)
+      if (markersVisible()) {
+        const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
+        const lw = Math.max(1.5, r / 4);
+        s.cleanup.keepPoints.forEach((pt) => {
+          const x = pt.u * res.width, y = pt.v * res.height;
+          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.lineWidth = lw + 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+          ctx.lineWidth = lw; ctx.strokeStyle = "#0054d7"; ctx.stroke();
+        });
+        s.cleanup.removePoints.forEach((pt) => {
+          const x = pt.u * res.width, y = pt.v * res.height, q = r * 0.7;
+          ctx.beginPath();
+          ctx.moveTo(x - q, y - q); ctx.lineTo(x + q, y + q);
+          ctx.moveTo(x + q, y - q); ctx.lineTo(x - q, y + q);
+          ctx.lineCap = "round";
+          ctx.lineWidth = lw + 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+          ctx.lineWidth = lw; ctx.strokeStyle = "#e11d48"; ctx.stroke();
+        });
+      }
       updatePreviewVisibility();
+    }
+
+    function markersVisible() {
+      return s.cleanupFocus || !!s.areaTool;
+    }
+    function hasMarkers() {
+      return s.cleanup.keepPoints.length > 0 || s.cleanup.removePoints.length > 0;
     }
 
     function renderCleanupStatus(res) {
@@ -4323,7 +4407,10 @@ img, svg, canvas { display: block; }
       if (s.cleanup.enabled) {
         el.textContent = `${st.regionsBefore.toLocaleString()} → ${st.regionsAfter.toLocaleString()} areas · ${pctOf(st.changedPixels)} changed · smallest ${smallest}`;
       } else {
-        el.textContent = `${st.regionsBefore.toLocaleString()} areas · ${st.smallAreas.toLocaleString()} too small · ${pctOf(thinPx)} too thin`;
+        const areasText = st.removedAreas
+          ? `${st.regionsBefore.toLocaleString()} → ${st.regionsAfter.toLocaleString()} areas`
+          : `${st.regionsBefore.toLocaleString()} areas`;
+        el.textContent = `${areasText} · ${st.smallAreas.toLocaleString()} too small · ${pctOf(thinPx)} too thin`;
       }
       // Min Width only works when it spans at least ~1.5 pixels of the working image
       const widthPx = s.cleanup.minWidthMm * res.workPxPerMm;
@@ -4332,11 +4419,15 @@ img, svg, canvas { display: block; }
         el.textContent += ` · Min Width has no effect below ${minUseful} mm at this resolution`;
       }
       $("cleanupHighlightHint").textContent = s.cleanup.enabled
-        ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed)."
+        ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand)."
         : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
       const n = s.cleanup.keepPoints.length;
       $("clearKeptButton").disabled = n === 0;
       $("clearKeptText").textContent = n ? `Clear Kept (${n})` : "Clear Kept";
+      const m = s.cleanup.removePoints.length;
+      $("clearRemovedButton").disabled = m === 0;
+      $("clearRemovedText").textContent = m ? `Clear Removed (${m})` : "Clear Removed";
+      if (st.removedAreas) el.textContent += ` · ${st.removedAreas} removed by hand`;
     }
 
     // Called by app.js whenever the displayed size (pt) changes
@@ -4502,7 +4593,7 @@ img, svg, canvas { display: block; }
     let savedOriginalOpacity = null;
     function setPicking(on) {
       if (s.picking === on) return;
-      if (on && s.keepPicking) setKeepPicking(false);
+      if (on && s.areaTool) setAreaTool(null);
       s.picking = on;
       document.body.classList.toggle("picking", on);
       $("eyedropperButton").classList.toggle("active", on);
@@ -4611,16 +4702,17 @@ img, svg, canvas { display: block; }
     viewportEl.addEventListener("mousedown", (e) => { downAt = { x: e.clientX, y: e.clientY }; });
 
     viewportEl.addEventListener("click", async (e) => {
-      if (s.keepPicking) {
+      if (s.areaTool) {
         if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
         if (e.target.closest("button, input")) return;
         const { u, v } = pointerToUV(e);
         if (u < 0 || u > 1 || v < 0 || v > 1) return;
-        setKeepPicking(false);
-        s.cleanup.keepPoints.push({ u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 });
-        toast("This area will be kept.");
+        const pt = { u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 };
+        if (s.areaTool === "keep") s.cleanup.keepPoints.push(pt);
+        else s.cleanup.removePoints.push(pt);
+        s.manualHistory.push(s.areaTool);
         scheduleRun(0);
-        return;
+        return; // the tool stays on: click more areas, Esc or the button to stop
       }
       if (!s.picking) return;
       // a drag (pan) is not a pick
@@ -4638,25 +4730,50 @@ img, svg, canvas { display: block; }
       scheduleRun(0);
     });
 
-    function setKeepPicking(on) {
-      if (s.keepPicking === on) return;
-      if (on && s.picking) setPicking(false);
-      s.keepPicking = on;
-      document.body.classList.toggle("keeping", on);
-      $("keepAreaButton").classList.toggle("active", on);
-      if (on) toast("Click the area to keep. Drag to pan, wheel to zoom, Esc to cancel.");
+    // Keep Area / Remove Area tools. They stay on so several areas can be clicked; Esc or the button
+    // turns them off. Ctrl+Z undoes the last keep/remove click.
+    function setAreaTool(tool) {
+      if (s.areaTool === tool) tool = null;
+      if (tool && s.picking) setPicking(false);
+      s.areaTool = tool;
+      document.body.classList.toggle("keeping", tool === "keep");
+      document.body.classList.toggle("removing", tool === "remove");
+      $("keepAreaButton").classList.toggle("active", tool === "keep");
+      $("removeAreaButton").classList.toggle("active", tool === "remove");
+      if (tool === "keep") toast("Click areas to keep. Esc to stop, Ctrl+Z to undo.");
+      if (tool === "remove") toast("Click areas to remove (they join the color around them). Esc to stop, Ctrl+Z to undo.");
+      renderProblems();
     }
-    $("keepAreaButton").addEventListener("click", () => {
-      if (!s.result) return;
-      setKeepPicking(!s.keepPicking);
-    });
+    $("keepAreaButton").addEventListener("click", () => { if (s.result) setAreaTool("keep"); });
+    $("removeAreaButton").addEventListener("click", () => { if (s.result) setAreaTool("remove"); });
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && s.keepPicking) setKeepPicking(false);
+      if (e.key === "Escape" && s.areaTool) setAreaTool(null);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        const t = e.target;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA") && t.type !== "checkbox" && t.type !== "range") return;
+        const last = s.manualHistory.pop();
+        if (!last) return;
+        e.preventDefault();
+        if (last === "keep") s.cleanup.keepPoints.pop();
+        else s.cleanup.removePoints.pop();
+        toast(last === "keep" ? "Undid the last kept area." : "Undid the last removed area.");
+        scheduleRun(0);
+      }
     });
     $("clearKeptButton").addEventListener("click", () => {
       s.cleanup.keepPoints = [];
+      s.manualHistory = s.manualHistory.filter((t) => t !== "keep");
       scheduleRun(0);
     });
+    $("clearRemovedButton").addEventListener("click", () => {
+      s.cleanup.removePoints = [];
+      s.manualHistory = s.manualHistory.filter((t) => t !== "remove");
+      scheduleRun(0);
+    });
+    // markers show while the pointer is over the Cleanup panel
+    const cleanupSection = $("cleanupSection");
+    cleanupSection.addEventListener("mouseenter", () => { s.cleanupFocus = true; renderProblems(); });
+    cleanupSection.addEventListener("mouseleave", () => { s.cleanupFocus = false; renderProblems(); });
 
     // Hold Space to look at the original (any time, not only while picking)
     function isTyping(e) {
@@ -4900,6 +5017,8 @@ img, svg, canvas { display: block; }
       s.lockedColors = [];
       s.selected.clear();
       s.cleanup.keepPoints = [];
+      s.cleanup.removePoints = [];
+      s.manualHistory = [];
       s.problems = null;
       colorCanvas.classList.add("hidden");
       problemCanvas.classList.add("hidden");
@@ -4931,7 +5050,7 @@ img, svg, canvas { display: block; }
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
         preview: { show: $("showColorPreview").checked, opacity: parseFloat($("colorPreviewOpacity").value) },
-        cleanup: { ...s.cleanup, keepPoints: s.cleanup.keepPoints.slice() },
+        cleanup: { ...s.cleanup, keepPoints: s.cleanup.keepPoints.slice(), removePoints: s.cleanup.removePoints.slice() },
       };
     }
 
@@ -4974,6 +5093,8 @@ img, svg, canvas { display: block; }
         $("smoothEdges").value = $("smoothEdges_slider").value = s.cleanup.smoothEdgesMm;
         s.cleanup.highlight = !!cl.highlight;
         s.cleanup.keepPoints = Array.isArray(cl.keepPoints) ? cl.keepPoints : [];
+        s.cleanup.removePoints = Array.isArray(cl.removePoints) ? cl.removePoints : [];
+        s.manualHistory = [];
         $("cleanupEnabled").checked = s.cleanup.enabled;
         $("minArea").value = $("minArea_slider").value = s.cleanup.minAreaMm2;
         $("minWidth").value = $("minWidth_slider").value = s.cleanup.minWidthMm;

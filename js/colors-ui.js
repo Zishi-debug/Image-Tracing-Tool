@@ -30,9 +30,11 @@
       selected: new Set(),
       hover: -1,
       picking: false,
-      keepPicking: false,
+      areaTool: null, // "keep" | "remove": clicking the image keeps / removes the area under the cursor
+      cleanupFocus: false, // pointer over the Cleanup panel: show the keep/remove markers
+      manualHistory: [], // order of keep/remove clicks, for Ctrl+Z
       problems: null, // Uint8Array: 1 = too thin, 2 = too small
-      cleanup: { enabled: false, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], highlight: false },
+      cleanup: { enabled: false, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], removePoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
@@ -75,6 +77,7 @@
           minWidthMm: s.cleanup.minWidthMm,
           smoothEdgesMm: s.cleanup.smoothEdgesMm,
           keepPoints: s.cleanup.keepPoints,
+          removePoints: s.cleanup.removePoints,
         },
       };
     }
@@ -163,7 +166,7 @@
       const show = !suppressed && !!s.result && !vectorShowing;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
-      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || s.cleanup.keepPoints.length > 0);
+      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || (markersVisible() && hasMarkers()));
       problemCanvas.classList.toggle("hidden", !showProblems);
     }
 
@@ -187,27 +190,40 @@
           if (!v) continue;
           if (v === 1) { d[p] = 255; d[p + 1] = 140; d[p + 2] = 0; } // too thin: orange
           else if (v === 3) { d[p] = 150; d[p + 1] = 60; d[p + 2] = 220; } // edge smoothed: purple
+          else if (v === 4) { d[p] = 20; d[p + 1] = 110; d[p + 2] = 255; } // removed by hand: blue
           else { d[p] = 230; d[p + 1] = 20; d[p + 2] = 40; } // too small: red
           d[p + 3] = 235;
         }
         ctx.putImageData(img, 0, 0);
       }
-      // kept areas: small blue rings where the user clicked
-      const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
-      s.cleanup.keepPoints.forEach((pt) => {
-        const x = pt.u * res.width, y = pt.v * res.height;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.lineWidth = Math.max(2, r / 3);
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.lineWidth = Math.max(1, r / 5);
-        ctx.strokeStyle = "#0054d7";
-        ctx.stroke();
-      });
+      // keep / remove markers: only while the Cleanup panel is in use (pointer over it, or a tool is on)
+      if (markersVisible()) {
+        const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
+        const lw = Math.max(1.5, r / 4);
+        s.cleanup.keepPoints.forEach((pt) => {
+          const x = pt.u * res.width, y = pt.v * res.height;
+          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.lineWidth = lw + 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+          ctx.lineWidth = lw; ctx.strokeStyle = "#0054d7"; ctx.stroke();
+        });
+        s.cleanup.removePoints.forEach((pt) => {
+          const x = pt.u * res.width, y = pt.v * res.height, q = r * 0.7;
+          ctx.beginPath();
+          ctx.moveTo(x - q, y - q); ctx.lineTo(x + q, y + q);
+          ctx.moveTo(x + q, y - q); ctx.lineTo(x - q, y + q);
+          ctx.lineCap = "round";
+          ctx.lineWidth = lw + 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+          ctx.lineWidth = lw; ctx.strokeStyle = "#e11d48"; ctx.stroke();
+        });
+      }
       updatePreviewVisibility();
+    }
+
+    function markersVisible() {
+      return s.cleanupFocus || !!s.areaTool;
+    }
+    function hasMarkers() {
+      return s.cleanup.keepPoints.length > 0 || s.cleanup.removePoints.length > 0;
     }
 
     function renderCleanupStatus(res) {
@@ -221,7 +237,10 @@
       if (s.cleanup.enabled) {
         el.textContent = `${st.regionsBefore.toLocaleString()} → ${st.regionsAfter.toLocaleString()} areas · ${pctOf(st.changedPixels)} changed · smallest ${smallest}`;
       } else {
-        el.textContent = `${st.regionsBefore.toLocaleString()} areas · ${st.smallAreas.toLocaleString()} too small · ${pctOf(thinPx)} too thin`;
+        const areasText = st.removedAreas
+          ? `${st.regionsBefore.toLocaleString()} → ${st.regionsAfter.toLocaleString()} areas`
+          : `${st.regionsBefore.toLocaleString()} areas`;
+        el.textContent = `${areasText} · ${st.smallAreas.toLocaleString()} too small · ${pctOf(thinPx)} too thin`;
       }
       // Min Width only works when it spans at least ~1.5 pixels of the working image
       const widthPx = s.cleanup.minWidthMm * res.workPxPerMm;
@@ -230,11 +249,15 @@
         el.textContent += ` · Min Width has no effect below ${minUseful} mm at this resolution`;
       }
       $("cleanupHighlightHint").textContent = s.cleanup.enabled
-        ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed)."
+        ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand)."
         : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
       const n = s.cleanup.keepPoints.length;
       $("clearKeptButton").disabled = n === 0;
       $("clearKeptText").textContent = n ? `Clear Kept (${n})` : "Clear Kept";
+      const m = s.cleanup.removePoints.length;
+      $("clearRemovedButton").disabled = m === 0;
+      $("clearRemovedText").textContent = m ? `Clear Removed (${m})` : "Clear Removed";
+      if (st.removedAreas) el.textContent += ` · ${st.removedAreas} removed by hand`;
     }
 
     // Called by app.js whenever the displayed size (pt) changes
@@ -400,7 +423,7 @@
     let savedOriginalOpacity = null;
     function setPicking(on) {
       if (s.picking === on) return;
-      if (on && s.keepPicking) setKeepPicking(false);
+      if (on && s.areaTool) setAreaTool(null);
       s.picking = on;
       document.body.classList.toggle("picking", on);
       $("eyedropperButton").classList.toggle("active", on);
@@ -509,16 +532,17 @@
     viewportEl.addEventListener("mousedown", (e) => { downAt = { x: e.clientX, y: e.clientY }; });
 
     viewportEl.addEventListener("click", async (e) => {
-      if (s.keepPicking) {
+      if (s.areaTool) {
         if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
         if (e.target.closest("button, input")) return;
         const { u, v } = pointerToUV(e);
         if (u < 0 || u > 1 || v < 0 || v > 1) return;
-        setKeepPicking(false);
-        s.cleanup.keepPoints.push({ u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 });
-        toast("This area will be kept.");
+        const pt = { u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 };
+        if (s.areaTool === "keep") s.cleanup.keepPoints.push(pt);
+        else s.cleanup.removePoints.push(pt);
+        s.manualHistory.push(s.areaTool);
         scheduleRun(0);
-        return;
+        return; // the tool stays on: click more areas, Esc or the button to stop
       }
       if (!s.picking) return;
       // a drag (pan) is not a pick
@@ -536,25 +560,50 @@
       scheduleRun(0);
     });
 
-    function setKeepPicking(on) {
-      if (s.keepPicking === on) return;
-      if (on && s.picking) setPicking(false);
-      s.keepPicking = on;
-      document.body.classList.toggle("keeping", on);
-      $("keepAreaButton").classList.toggle("active", on);
-      if (on) toast("Click the area to keep. Drag to pan, wheel to zoom, Esc to cancel.");
+    // Keep Area / Remove Area tools. They stay on so several areas can be clicked; Esc or the button
+    // turns them off. Ctrl+Z undoes the last keep/remove click.
+    function setAreaTool(tool) {
+      if (s.areaTool === tool) tool = null;
+      if (tool && s.picking) setPicking(false);
+      s.areaTool = tool;
+      document.body.classList.toggle("keeping", tool === "keep");
+      document.body.classList.toggle("removing", tool === "remove");
+      $("keepAreaButton").classList.toggle("active", tool === "keep");
+      $("removeAreaButton").classList.toggle("active", tool === "remove");
+      if (tool === "keep") toast("Click areas to keep. Esc to stop, Ctrl+Z to undo.");
+      if (tool === "remove") toast("Click areas to remove (they join the color around them). Esc to stop, Ctrl+Z to undo.");
+      renderProblems();
     }
-    $("keepAreaButton").addEventListener("click", () => {
-      if (!s.result) return;
-      setKeepPicking(!s.keepPicking);
-    });
+    $("keepAreaButton").addEventListener("click", () => { if (s.result) setAreaTool("keep"); });
+    $("removeAreaButton").addEventListener("click", () => { if (s.result) setAreaTool("remove"); });
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && s.keepPicking) setKeepPicking(false);
+      if (e.key === "Escape" && s.areaTool) setAreaTool(null);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        const t = e.target;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA") && t.type !== "checkbox" && t.type !== "range") return;
+        const last = s.manualHistory.pop();
+        if (!last) return;
+        e.preventDefault();
+        if (last === "keep") s.cleanup.keepPoints.pop();
+        else s.cleanup.removePoints.pop();
+        toast(last === "keep" ? "Undid the last kept area." : "Undid the last removed area.");
+        scheduleRun(0);
+      }
     });
     $("clearKeptButton").addEventListener("click", () => {
       s.cleanup.keepPoints = [];
+      s.manualHistory = s.manualHistory.filter((t) => t !== "keep");
       scheduleRun(0);
     });
+    $("clearRemovedButton").addEventListener("click", () => {
+      s.cleanup.removePoints = [];
+      s.manualHistory = s.manualHistory.filter((t) => t !== "remove");
+      scheduleRun(0);
+    });
+    // markers show while the pointer is over the Cleanup panel
+    const cleanupSection = $("cleanupSection");
+    cleanupSection.addEventListener("mouseenter", () => { s.cleanupFocus = true; renderProblems(); });
+    cleanupSection.addEventListener("mouseleave", () => { s.cleanupFocus = false; renderProblems(); });
 
     // Hold Space to look at the original (any time, not only while picking)
     function isTyping(e) {
@@ -798,6 +847,8 @@
       s.lockedColors = [];
       s.selected.clear();
       s.cleanup.keepPoints = [];
+      s.cleanup.removePoints = [];
+      s.manualHistory = [];
       s.problems = null;
       colorCanvas.classList.add("hidden");
       problemCanvas.classList.add("hidden");
@@ -829,7 +880,7 @@
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
         preview: { show: $("showColorPreview").checked, opacity: parseFloat($("colorPreviewOpacity").value) },
-        cleanup: { ...s.cleanup, keepPoints: s.cleanup.keepPoints.slice() },
+        cleanup: { ...s.cleanup, keepPoints: s.cleanup.keepPoints.slice(), removePoints: s.cleanup.removePoints.slice() },
       };
     }
 
@@ -872,6 +923,8 @@
         $("smoothEdges").value = $("smoothEdges_slider").value = s.cleanup.smoothEdgesMm;
         s.cleanup.highlight = !!cl.highlight;
         s.cleanup.keepPoints = Array.isArray(cl.keepPoints) ? cl.keepPoints : [];
+        s.cleanup.removePoints = Array.isArray(cl.removePoints) ? cl.removePoints : [];
+        s.manualHistory = [];
         $("cleanupEnabled").checked = s.cleanup.enabled;
         $("minArea").value = $("minArea_slider").value = s.cleanup.minAreaMm2;
         $("minWidth").value = $("minWidth_slider").value = s.cleanup.minWidthMm;

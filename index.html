@@ -98,7 +98,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.3-step4</span>
+          <span class="mono">v0.4.4-step4</span>
         </div>
       </section>
 
@@ -410,8 +410,9 @@
                   <b>Min Area</b>: smaller areas are merged into the neighbour they share the longest border with.<br>
                   <b>Min Width</b>: parts narrower than this (thin slivers, spikes, necks) go to the color around them.<br>
                   <b>Smooth Edges</b>: wiggles in outlines smaller than this are smoothed away.<br><br>
-                  <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br><br>
-                  Show in Red: red = too small, orange = too thin, purple = edge smoothed.
+                  <b>Keep Area</b>: click a small but important area (e.g. an eye highlight) so it is never removed.<br>
+                  <b>Remove Area</b>: click an unwanted area; it joins the color it shares the longest border with.<br><br>
+                  Show in Red: red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand.
                 </span>
               </span>
             </div>
@@ -459,16 +460,23 @@
                 <label class="toggle-label" for="cleanupHighlight">Show in Red</label>
                 <input class="checkbox" id="cleanupHighlight" type="checkbox" />
               </div>
-              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed).</div>
+              <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand).</div>
 
               <div class="palette-actions two">
-                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click an area on the image to always keep it">
+                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click areas on the image to always keep them">
                   <i data-icon="lock" class="icon-sm"></i>Keep Area
+                </button>
+                <button type="button" class="secondary-action-button compact" id="removeAreaButton" title="Click areas on the image to remove them (they join the color around them)">
+                  <i data-icon="trash" class="icon-sm"></i>Remove Area
                 </button>
                 <button type="button" class="secondary-action-button compact" id="clearKeptButton" title="Forget all kept areas" disabled>
                   <i data-icon="close" class="icon-sm"></i><span id="clearKeptText">Clear Kept</span>
                 </button>
+                <button type="button" class="secondary-action-button compact" id="clearRemovedButton" title="Bring back all removed areas" disabled>
+                  <i data-icon="refresh" class="icon-sm"></i><span id="clearRemovedText">Clear Removed</span>
+                </button>
               </div>
+              <div class="hint">Keep / Remove stay on so you can click several areas; Esc to stop, Ctrl+Z to undo. Removing works even when Clean Up is off. Markers show while the pointer is over this panel.</div>
 
               <div class="hint mono" id="cleanupStatus"></div>
             </div>

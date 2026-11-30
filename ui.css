@@ -263,6 +263,7 @@ img, svg, canvas { display: block; }
 .palette-actions.two { grid-template-columns: 1fr 1fr; }
 #problemCanvas { image-rendering: pixelated; pointer-events: none; }
 .keeping #viewport-container, .keeping #viewport-container:active { cursor: copy; }
+.removing #viewport-container, .removing #viewport-container:active { cursor: crosshair; }
 
 /* ---------- Step 4: Vector ---------- */
 #vectorCanvas { pointer-events: none; image-rendering: auto; }
