@@ -1043,6 +1043,7 @@ img, svg, canvas { display: block; }
 
 /* ---------- Step 4: Vector ---------- */
 #vectorCanvas { pointer-events: none; image-rendering: auto; }
+.shortcut { font-size: 10px; font-weight: 600; color: var(--muted); background: #f1f4f6; border-radius: 4px; padding: 1px 5px; margin-left: 4px; text-transform: none; letter-spacing: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 </style>
 </head>
@@ -1132,7 +1133,7 @@ img, svg, canvas { display: block; }
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.2-step4</span>
+          <span class="mono">v0.4.3-step4</span>
         </div>
       </section>
 
@@ -1531,7 +1532,7 @@ img, svg, canvas { display: block; }
                 <input class="checkbox" id="vectorPreview" type="checkbox" />
               </div>
               <div class="row">
-                <label class="toggle-label" for="outlineView">Outline View</label>
+                <label class="toggle-label" for="outlineView" title="Ctrl+Y (Cmd+Y on Mac)">Outline View <span class="shortcut">Ctrl+Y</span></label>
                 <input class="checkbox" id="outlineView" type="checkbox" />
               </div>
 
@@ -5259,6 +5260,28 @@ img, svg, canvas { display: block; }
     $("outlineView").addEventListener("change", (e) => {
       s.outline = e.target.checked;
       render();
+    });
+
+    // Ctrl+Y (Cmd+Y on Mac) toggles Outline View, like Illustrator. Outline View needs the vector
+    // preview, so it is switched on as well when needed.
+    function isTyping(e) {
+      const t = e.target;
+      return t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    }
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "y") return;
+      if (isTyping(e) && e.target.type !== "checkbox" && e.target.type !== "range") return;
+      e.preventDefault();
+      s.outline = !s.outline;
+      $("outlineView").checked = s.outline;
+      if (s.outline && !s.preview) {
+        s.preview = true;
+        $("vectorPreview").checked = true;
+        if (s.stale || s.optionsChanged || !s.result) schedule(0);
+        updateVisibility();
+      }
+      render();
+      toast(s.outline ? "Outline View on (Ctrl+Y)" : "Outline View off (Ctrl+Y)");
     });
 
     // The pixel preview is shown until fresh paths are ready, then the vector preview replaces it.

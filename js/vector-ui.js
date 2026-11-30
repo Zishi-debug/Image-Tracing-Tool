@@ -258,6 +258,28 @@
       render();
     });
 
+    // Ctrl+Y (Cmd+Y on Mac) toggles Outline View, like Illustrator. Outline View needs the vector
+    // preview, so it is switched on as well when needed.
+    function isTyping(e) {
+      const t = e.target;
+      return t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    }
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "y") return;
+      if (isTyping(e) && e.target.type !== "checkbox" && e.target.type !== "range") return;
+      e.preventDefault();
+      s.outline = !s.outline;
+      $("outlineView").checked = s.outline;
+      if (s.outline && !s.preview) {
+        s.preview = true;
+        $("vectorPreview").checked = true;
+        if (s.stale || s.optionsChanged || !s.result) schedule(0);
+        updateVisibility();
+      }
+      render();
+      toast(s.outline ? "Outline View on (Ctrl+Y)" : "Outline View off (Ctrl+Y)");
+    });
+
     // The pixel preview is shown until fresh paths are ready, then the vector preview replaces it.
     let previewListener = null, lastShowing = null;
     function notifyPreview() {

@@ -266,3 +266,4 @@ img, svg, canvas { display: block; }
 
 /* ---------- Step 4: Vector ---------- */
 #vectorCanvas { pointer-events: none; image-rendering: auto; }
+.shortcut { font-size: 10px; font-weight: 600; color: var(--muted); background: #f1f4f6; border-radius: 4px; padding: 1px 5px; margin-left: 4px; text-transform: none; letter-spacing: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
