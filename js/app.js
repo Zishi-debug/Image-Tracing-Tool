@@ -9,7 +9,7 @@
 //   mm  – what designers and production think in.
 
 (function () {
-  const VERSION = "0.2.0";
+  const VERSION = "0.4.0";
   const MM_PER_INCH = 25.4;
   const PT_PER_INCH = 72;
   const DEFAULT_PPI = 72;
@@ -95,11 +95,13 @@
   // Viewport
   // ---------------------------------------------------------------------------
   const viewportEl = $("viewport-container");
+  let vector = null; // step 4, created further down (the viewport and colors panel call into it)
   const viewport = window.EVTViewport.createViewport({
     viewport: viewportEl,
     holder: $("sketch-holder"),
     refHolder: $("reference-image-holder"),
     zoomText: $("zoomLevel"),
+    onChange: (st) => { if (vector) vector.setZoom(st.scale); },
   });
 
   // Step 2: colors panel + worker
@@ -109,7 +111,22 @@
     toast,
     viewportEl,
     getSourceCanvas: () => $("sourceCanvas"),
+    onResult: () => vector && vector.onColorsResult(),
+    onHover: (j) => vector && vector.highlight(j),
+    onSuppressChange: (on) => vector && vector.setSuppressed(on),
+    isVectorShowing: () => !!(vector && vector.isShowing()),
   });
+
+  // Step 4: vector paths + SVG export
+  let displaySize = null; // { wPt, hPt } real size in pt
+  vector = window.EVTVector.create({
+    getWorker: () => colors.getWorker(),
+    getSize: () => displaySize,
+    getImageName: () => (state.image ? state.image.name : ""),
+    setBusy,
+    toast,
+  });
+  vector.onPreviewChange(() => colors.refreshVisibility());
   let lastPpi = null;
 
   $("zoomIn").addEventListener("click", () => viewport.zoomBy(1.1));
@@ -174,6 +191,7 @@
       $("emptyState").classList.add("hidden");
       lastPpi = effectivePpi();
       applySize({ refit: true });
+      vector.onImageLoaded();
       colors.onImageLoaded(ctx.getImageData(0, 0, pxWidth, pxHeight), lastPpi / MM_PER_INCH);
       toast(ppi ? `Loaded ${state.image.name} (${fmtPpi(ppi)} ppi from file)` : `Loaded ${state.image.name} (72 ppi assumed)`);
     } catch (err) {
@@ -296,6 +314,8 @@
     $("layerStack").style.width = `${wPt}px`;
     $("layerStack").style.height = `${hPt}px`;
     colors.setDisplaySize(wPt, hPt);
+    displaySize = { wPt, hPt };
+    vector.setDisplaySize(wPt, hPt);
     viewport.setContentSize(wPt, hPt);
     if (refit) viewport.resetView();
 
@@ -412,6 +432,7 @@
         originalOpacity: parseFloat($("originalOpacity").value),
       },
       colors: colors.collectSettings(),
+      vector: vector.collectSettings(),
       reference: {
         show: $("showRefToggle").checked,
         opacity: parseFloat($("refOpacity").value),
@@ -447,6 +468,7 @@
       viewport.setReference({ x: r.x, y: r.y, scale: r.scale });
     }
     applySize({ refit: true });
+    if (s.vector) vector.applySettings(s.vector);
     if (s.colors) colors.applySettings(s.colors);
     toast("Settings loaded.");
   }
@@ -501,5 +523,6 @@
     viewport,
     toast,
     colors,
+    vector,
   };
 })();

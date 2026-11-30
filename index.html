@@ -81,8 +81,8 @@
             <div class="layer-stack" id="layerStack">
               <canvas id="sourceCanvas" width="1" height="1"></canvas>
               <canvas id="colorCanvas" width="1" height="1" class="hidden"></canvas>
+              <svg id="vectorSvg" class="hidden" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg>
               <canvas id="problemCanvas" width="1" height="1" class="hidden"></canvas>
-              <!-- Later steps add: vector SVG -->
             </div>
           </div>
         </div>
@@ -98,7 +98,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.3.2-step3</span>
+          <span class="mono">v0.4.0-step4</span>
         </div>
       </section>
 
@@ -462,6 +462,64 @@
             </div>
           </section>
 
+          <!-- Vector (step 4) -->
+          <section id="vectorSection">
+            <div class="section-heading">
+              <i data-icon="pen" class="text-primary"></i>
+              <span class="section-label">Vector</span>
+              <span class="dot-radius-help" aria-label="Vector help">
+                <i data-icon="help"></i>
+                <span class="dot-radius-help-tooltip">
+                  Turns the color areas into paths. Neighbouring areas share the same border, so there are no gaps
+                  or overlaps between them.<br><br>
+                  <b>Simplify</b>: how far a path may move away from the pixel outline. Higher = fewer anchor points
+                  and simpler shapes.<br>
+                  <b>Corner Angle</b>: turns sharper than this stay sharp corners; gentler turns become smooth curves.<br><br>
+                  Save SVG: real size in mm, one group per color, one path per area.
+                </span>
+              </span>
+            </div>
+            <div class="panel-card stack-lg">
+              <div class="row">
+                <label class="toggle-label" for="vectorPreview">Vector Preview</label>
+                <input checked class="checkbox" id="vectorPreview" type="checkbox" />
+              </div>
+              <div class="row">
+                <label class="toggle-label" for="outlineView">Outline View</label>
+                <input class="checkbox" id="outlineView" type="checkbox" />
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="simplify">Simplify</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="simplify" type="number" min="0" max="3" step="0.05" value="0.4" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="simplify_slider" type="range" min="0" max="3" step="0.05" value="0.4" />
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="cornerAngle">Corner Angle</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="cornerAngle" type="number" min="1" max="179" step="1" value="60" />
+                    <span class="unit">°</span>
+                  </div>
+                </div>
+                <input id="cornerAngle_slider" type="range" min="1" max="179" step="1" value="60" />
+              </div>
+
+              <div class="row">
+                <label class="toggle-label" for="smoothCurves">Smooth Curves</label>
+                <input checked class="checkbox" id="smoothCurves" type="checkbox" />
+              </div>
+
+              <div class="hint mono" id="vectorStatus"></div>
+            </div>
+          </section>
+
           <section class="upcoming">
             <div class="section-heading">
               <i data-icon="line" class="text-primary"></i>
@@ -482,7 +540,7 @@
 
         <!-- Sidebar footer (same as VSPT) -->
         <div class="sidebar-footer">
-          <button class="primary-button" type="button" id="saveSvgButton" disabled title="Available from step 4">
+          <button class="primary-button" type="button" id="saveSvgButton" disabled title="Save the vector paths as SVG (real size in mm)">
             <i data-icon="download" class="icon-sm"></i>
             Save SVG
           </button>
@@ -504,8 +562,10 @@
   <script src="js/viewport.js"></script>
   <script src="js/pipeline/color.js"></script>
   <script src="js/pipeline/cleanup.js"></script>
+  <script src="js/pipeline/vectorize.js"></script>
   <script src="js/worker.js"></script>
   <script src="js/colors-ui.js"></script>
+  <script src="js/vector-ui.js"></script>
   <script src="js/app.js"></script>
 </body>
 

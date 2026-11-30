@@ -15,6 +15,8 @@
   function workerMain() {
     const C = self.EVT.color;
     const CL = self.EVT.cleanup;
+    const VZ = self.EVT.vectorize;
+    let lastFinal = null; // last color map, kept for vectorizing
     let source = null; // { rgba, width, height, pxPerMm }
     let cache = {};
 
@@ -215,6 +217,11 @@
       const t3 = now();
 
       const areas = C.labelAreas(labels, paletteLab.length);
+      // keep a copy for step 4 (the array itself is handed to the main thread)
+      lastFinal = {
+        labels: Uint8Array.from(labels), width: w, height: h, pxPerMm: working.pxPerMm,
+        palette: paletteLab.map((lab) => C.labToRgb(lab[0], lab[1], lab[2])),
+      };
       const palette = paletteLab.map((lab, j) => ({
         lab: lab.map((v) => Math.round(v * 100) / 100),
         rgb: C.labToRgb(lab[0], lab[1], lab[2]),
@@ -245,6 +252,28 @@
       );
     }
 
+    // Step 4: vector paths of the last color map, in pt (outW x outH = real size in pt)
+    function vectorizeLast(msg) {
+      if (!lastFinal) throw new Error("Nothing to vectorize yet");
+      const t0 = now();
+      const { labels, width: w, height: h, pxPerMm, palette } = lastFinal;
+      const o = msg.options || {};
+      const tolerancePx = Math.max(0.5, (Number(o.simplifyMm) || 0) * pxPerMm);
+      const smooth = o.smooth !== false;
+      const res = VZ.vectorize(labels, w, h, { tolerancePx, cornerAngleDeg: Number(o.cornerAngleDeg) || 60, smooth });
+      const sx = msg.outW / w, sy = msg.outH / h;
+      const regions = res.regions.map((r) => ({
+        label: r.label,
+        area: r.area,
+        anchors: r.anchorCount,
+        d: VZ.pathData(r.loops, sx, sy, smooth, 2),
+      }));
+      self.postMessage({
+        type: "vector", id: msg.id, regions, palette, stats: res.stats,
+        width: msg.outW, height: msg.outH, time: now() - t0,
+      });
+    }
+
     function sample(msg) {
       const s = cache.smoothed, wk = cache.working;
       if (!s || !wk) { self.postMessage({ type: "sample", id: msg.id, lab: null }); return; }
@@ -269,6 +298,7 @@
         if (msg.type === "setImage") {
           source = { rgba: new Uint8ClampedArray(msg.rgba), width: msg.width, height: msg.height, pxPerMm: msg.pxPerMm };
           cache = {};
+          lastFinal = null;
           self.postMessage({ type: "ready", id: msg.id });
         } else if (msg.type === "setPxPerMm") {
           if (source) source.pxPerMm = msg.pxPerMm;
@@ -277,6 +307,8 @@
         } else if (msg.type === "run") {
           if (!source) throw new Error("No image");
           run(msg);
+        } else if (msg.type === "vectorize") {
+          vectorizeLast(msg);
         } else if (msg.type === "sample") {
           sample(msg);
         }
@@ -355,6 +387,9 @@
       run,
       sample(u, v) {
         return request({ type: "sample", u, v });
+      },
+      vectorize(options, outW, outH) {
+        return request({ type: "vectorize", options, outW, outH });
       },
     };
   }

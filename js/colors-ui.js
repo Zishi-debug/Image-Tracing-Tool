@@ -5,7 +5,7 @@
 (function () {
   const $ = (id) => document.getElementById(id);
 
-  function create({ viewport, setBusy, toast, getSourceCanvas, viewportEl }) {
+  function create({ viewport, setBusy, toast, getSourceCanvas, viewportEl, onResult, onHover, onSuppressChange, isVectorShowing }) {
     const worker = window.EVTWorker.createClient();
 
     // -------------------------------------------------------------------------
@@ -115,6 +115,7 @@
       renderCleanupStatus(res);
       renderPalette();
       drawHistogram();
+      if (onResult) onResult(res);
       const kind = s.mode === "tones" ? "tones" : "colors";
       $("colorsStatus").textContent =
         `${res.palette.length} ${kind} · ${res.width}×${res.height} px · ${(res.timings.total / 1000).toFixed(2)} s · clean edges ${effectiveCleanEdges() ? "on" : "off"}`;
@@ -152,8 +153,12 @@
     }
 
     function updatePreviewVisibility() {
-      // hidden while picking a color or while Space is held, so the original can be seen
-      const show = $("showColorPreview").checked && !!s.result && !s.picking && !peeking;
+      // hidden while picking a color or while Space is held, so the original can be seen.
+      // When the vector preview is showing, it replaces the pixel preview.
+      const suppressed = !$("showColorPreview").checked || s.picking || peeking;
+      if (onSuppressChange) onSuppressChange(suppressed);
+      const vectorShowing = isVectorShowing ? isVectorShowing() : false;
+      const show = !suppressed && !!s.result && !vectorShowing;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
       const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || s.cleanup.keepPoints.length > 0);
@@ -300,6 +305,7 @@
     function setHover(j) {
       if (s.hover === j) return;
       s.hover = j;
+      if (onHover) onHover(j);
       cancelAnimationFrame(hoverFrame);
       hoverFrame = requestAnimationFrame(renderPreview);
     }
@@ -873,6 +879,8 @@
       applySettings,
       getResult: () => s.result,
       getLabels: () => s.labels,
+      getWorker: () => worker,
+      refreshVisibility: () => updatePreviewVisibility(),
     };
   }
 
