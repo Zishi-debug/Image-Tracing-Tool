@@ -52,31 +52,34 @@
     }
 
     // Stage 2: smoothing, gradient, flat-pixel mask, histograms
-    //   a) a small blur removes only fine texture (stipple, paper grain, JPEG noise)
-    //   b) edge-preserving smoothing evens out areas but stops at real edges (no color bleeding,
-    //      no rings of in-between color along boundaries)
+    //   Auto:   a) a small blur removes only fine texture (stipple, paper grain, JPEG noise),
+    //              its size measured from the image
+    //           b) edge-preserving smoothing evens out areas but stops at real edges
+    //   Manual: only (b) with the size you set. 0 = no smoothing at all (all detail kept).
     function getSmoothed(params, working) {
+      const auto = params.smoothingMm === "auto";
       const smoothingMm = smoothingMmFor(params, working);
       const edge = Number(params.edgeSensitivity) || 20;
-      const key = `${working.key}|${smoothingMm}|${edge}`;
+      const key = `${working.key}|${auto ? "auto" : "manual"}|${smoothingMm}|${edge}`;
       if (cache.smoothed && cache.smoothed.key === key) return cache.smoothed;
       const { width: w, height: h } = working;
-      const t = working.textureSigmaPx;
-      const pre = {
+      const t = auto ? working.textureSigmaPx : 0;
+      const pre = t > 0 ? {
         L: C.gaussianBlur(working.L, w, h, t),
         A: C.gaussianBlur(working.A, w, h, t),
         B: C.gaussianBlur(working.B, w, h, t),
-      };
+      } : { L: working.L, A: working.A, B: working.B };
       const { L, A, B } = C.rollingGuidanceSmooth(pre.L, pre.A, pre.B, w, h, smoothingMm * working.pxPerMm, edge, 2);
       const grad = C.gradientMagnitude(L, A, B, w, h);
-      // "Flat" = the calmest 70 % of pixels (and anything below 2 ΔE/px). Edge pixels hold
-      // in-between colors and are left out of the histogram.
+      // "Flat" = the calmest 70 % of pixels (and anything below 2 ΔE/px). With Clean Edges on, edge
+      // pixels (in-between colors) are left out of the histogram.
       const limit = Math.max(2, C.percentile(grad, 0.7));
       const flat = new Uint8Array(w * h);
       for (let i = 0; i < flat.length; i++) flat[i] = grad[i] <= limit ? 1 : 0;
       cache.smoothed = {
         key, L, A, B, flat, grad, flatLimit: limit,
-        labHist: null,
+        blurPx: Math.max(t, smoothingMm * working.pxPerMm),
+        labHist: {},
         lHistFlat: C.lightnessHistogram(L, A, B, flat, 100),
         lHistAll: C.lightnessHistogram(L, A, B, null, 100),
       };
@@ -87,10 +90,16 @@
     // Stage 3 (Colors): automatic palette from the histogram
     function getAutoPalette(params, smoothed) {
       const locked = params.lockedColors || [];
-      const key = `${smoothed.key}|${params.colorCount}|${params.similarity}|${JSON.stringify(locked)}`;
+      const clean = params.cleanEdges !== false;
+      const key = `${smoothed.key}|${params.colorCount}|${params.similarity}|${JSON.stringify(locked)}|${clean}`;
       if (cache.palette && cache.palette.key === key) return cache.palette.items;
-      if (!smoothed.labHist) smoothed.labHist = C.labHistogram(smoothed.L, smoothed.A, smoothed.B, smoothed.flat);
-      const { points, weights } = smoothed.labHist;
+      // Clean Edges: colors come from calm areas only. Off: from every pixel (keeps the colors of
+      // fine strokes such as grass blades and highlights).
+      const histKey = clean ? "flat" : "all";
+      if (!smoothed.labHist[histKey]) {
+        smoothed.labHist[histKey] = C.labHistogram(smoothed.L, smoothed.A, smoothed.B, clean ? smoothed.flat : null);
+      }
+      const { points, weights } = smoothed.labHist[histKey];
       const auto = params.colorCount === "auto";
       const target = auto ? 0 : Number(params.colorCount);
       const kStart = Math.max(16, target + 6, locked.length + 4);
@@ -113,6 +122,9 @@
       // when smoothing is strong (smoothing spreads a fade over a wider band)
       const smoothMm = smoothingMmFor(p, working);
       const bandPx = Math.max(3, 2 * smoothMm) * working.pxPerMm;
+      // Clean Edges (default on): remove rings, halos and transition bands along edges.
+      // Off: keep every detail (photos with grass, fur, fine strokes).
+      const clean = p.cleanEdges !== false;
       let paletteLab, lockedFlags, labels, thresholds = null;
       if (p.mode === "tones") {
         const hist = smoothed.lHistAll;
@@ -122,9 +134,9 @@
           : C.multiOtsu(hist.counts, levels);
         labels = C.assignByLightness(smoothed.L, thresholds);
         const toneMeans = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
-        labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
+        if (clean) labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
         labels = C.majorityFilter(labels, w, h, levels, 2);
-        labels = C.dissolveBlendBands(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, null, bandPx);
+        if (clean) labels = C.dissolveBlendBands(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, null, bandPx);
         paletteLab = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
         lockedFlags = paletteLab.map(() => false);
       } else {
@@ -138,16 +150,20 @@
         lockedFlags = items.map((it) => it.locked);
         const assign = (pal) => {
           let lab = C.assignNearest(smoothed.L, smoothed.A, smoothed.B, pal);
-          lab = C.removeEdgeRings(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, smoothed.grad, smoothed.flatLimit, ringWalk);
-          lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
+          if (clean) {
+            lab = C.removeEdgeRings(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, smoothed.grad, smoothed.flatLimit, ringWalk);
+            lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
+          }
           lab = C.majorityFilter(lab, w, h, pal.length, 2);
+          if (!clean) return lab;
           const lockedNow = pal.map((_, j) => !!lockedFlags[j]);
           return C.dissolveBlendBands(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, lockedNow, bandPx);
         };
         labels = assign(paletteLab);
         const autoPalette = !(p.palette && p.palette.length);
         // Remove halo colors (in-between colors that only exist along edges), then assign again
-        if (autoPalette && paletteLab.length > 2) {
+        // (only when the number of colors is Auto: a number you choose is always kept)
+        if (clean && autoPalette && p.colorCount === "auto" && paletteLab.length > 2) {
           const means = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, paletteLab.length);
           const edge = smoothed.flat.map((f) => (f ? 0 : 1));
           const halos = C.findHaloColors(labels, edge, means, lockedFlags);
@@ -175,11 +191,11 @@
       const t2 = now();
       const { width: w, height: h } = working;
       // how far to look across an edge for the calm area on each side (the width of a blurred edge)
-      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * working.textureSigmaPx) + 3));
+      const ringWalk = Math.max(4, Math.min(16, Math.ceil(3 * Math.min(smoothed.blurPx, 4)) + 3));
 
       // Stage 3: colors (cached; changing only cleanup settings does not repeat it)
       const colorKey = smoothed.key + "|" + JSON.stringify({
-        mode: p.mode, colorCount: p.colorCount, similarity: p.similarity,
+        mode: p.mode, colorCount: p.colorCount, similarity: p.similarity, cleanEdges: p.cleanEdges !== false,
         locked: p.lockedColors, palette: p.palette, tones: p.tones,
       });
       let stage3 = cache.colors && cache.colors.key === colorKey ? cache.colors : null;

@@ -98,7 +98,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.3.1-step3</span>
+          <span class="mono">v0.3.2-step3</span>
         </div>
       </section>
 
@@ -332,7 +332,7 @@
                   </div>
                 </div>
                 <input id="smoothing_slider" type="range" min="0" max="3" step="0.05" value="0.8" />
-                <div class="hint">Evens out areas (stipple, grain, blotches) but keeps real edges sharp, so colors do not bleed and no rings form along outlines. Detail smaller than this size is removed.</div>
+                <div class="hint">Evens out areas (stipple, grain, blotches) but keeps real edges sharp, so colors do not bleed and no rings form along outlines. Detail smaller than this size is removed. 0 = no smoothing at all.</div>
               </div>
 
               <div class="stack-sm">
@@ -345,6 +345,18 @@
                 </div>
                 <input id="edgeSensitivity_slider" type="range" min="5" max="60" step="1" value="20" />
                 <div class="hint">Lower keeps more edges and detail; higher smooths across weak edges.</div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="cleanEdges">Clean Edges</label>
+                  <select class="select select-sm" id="cleanEdges">
+                    <option value="auto" selected>Auto</option>
+                    <option value="on">On</option>
+                    <option value="off">Off</option>
+                  </select>
+                </div>
+                <div class="hint" id="cleanEdgesHint">On: removes in-between colors along edges (rings, halos, transition bands) for clean graphics. Off: keeps every detail and takes colors from all pixels, best for photos (grass, fur, fine strokes). Auto: on when Number of Colors is Auto, off when you choose a number.</div>
               </div>
 
               <div class="stack-sm">
@@ -394,7 +406,7 @@
             <div class="panel-card stack-lg">
               <div class="row">
                 <label class="toggle-label" for="cleanupEnabled">Clean Up</label>
-                <input checked class="checkbox" id="cleanupEnabled" type="checkbox" />
+                <input class="checkbox" id="cleanupEnabled" type="checkbox" />
               </div>
 
               <div class="stack-sm">

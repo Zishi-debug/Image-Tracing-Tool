@@ -21,6 +21,7 @@
       smoothingAuto: true,
       smoothingMm: 0.8,
       edgeSensitivity: 20,
+      cleanEdges: "auto", // "auto" | "on" | "off"
       lockedColors: [], // auto mode: colors that must stay (locked or picked) [{lab}]
       manualPalette: null, // after delete / merge: the palette is fixed until "Re-detect"
       result: null, // last worker result
@@ -30,7 +31,7 @@
       picking: false,
       keepPicking: false,
       problems: null, // Uint8Array: 1 = too thin, 2 = too small
-      cleanup: { enabled: true, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], highlight: false },
+      cleanup: { enabled: false, minAreaMm2: 2, minWidthMm: 0.5, smoothEdgesMm: 0.5, keepPoints: [], highlight: false },
     };
     let peeking = false; // Space held: show the original
 
@@ -45,12 +46,21 @@
     const pct = (v) => (v >= 0.1 ? (v * 100).toFixed(1) : (v * 100).toFixed(2)) + "%";
     const sameLab = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 0.5;
 
+    // Auto: clean edges when the number of colors is Auto (graphics), keep all detail when a number
+    // is chosen (photos, the way Illustrator's Image Trace works)
+    function effectiveCleanEdges() {
+      if (s.cleanEdges === "on") return true;
+      if (s.cleanEdges === "off") return false;
+      return s.colorCount === "auto";
+    }
+
     function workerParams() {
       return {
-        maxPixels: 3e6,
-        targetPxPerMm: 10,
+        maxPixels: 6e6,
+        targetPxPerMm: 12,
         smoothingMm: s.smoothingAuto ? "auto" : s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
+        cleanEdges: effectiveCleanEdges(),
         mode: s.mode,
         colorCount: s.colorCount,
         similarity: s.similarity,
@@ -107,7 +117,7 @@
       drawHistogram();
       const kind = s.mode === "tones" ? "tones" : "colors";
       $("colorsStatus").textContent =
-        `${res.palette.length} ${kind} · ${res.width}×${res.height} px · ${(res.timings.total / 1000).toFixed(2)} s`;
+        `${res.palette.length} ${kind} · ${res.width}×${res.height} px · ${(res.timings.total / 1000).toFixed(2)} s · clean edges ${effectiveCleanEdges() ? "on" : "off"}`;
     }
 
     // -------------------------------------------------------------------------
@@ -721,6 +731,10 @@
       s.edgeSensitivity = Math.min(60, Math.max(5, v));
       scheduleRun();
     });
+    $("cleanEdges").addEventListener("change", (e) => {
+      s.cleanEdges = e.target.value;
+      scheduleRun(0);
+    });
     $("smoothingAuto").addEventListener("change", (e) => {
       s.smoothingAuto = e.target.checked;
       if (!s.smoothingAuto) s.smoothingMm = parseFloat($("smoothing").value) || 0;
@@ -797,6 +811,7 @@
         smoothingAuto: s.smoothingAuto,
         smoothingMm: s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
+        cleanEdges: s.cleanEdges,
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
         preview: { show: $("showColorPreview").checked, opacity: parseFloat($("colorPreviewOpacity").value) },
@@ -821,6 +836,8 @@
       setSmoothingInputs(s.smoothingMm);
       s.edgeSensitivity = Number(c.edgeSensitivity) || 20;
       $("edgeSensitivity").value = $("edgeSensitivity_slider").value = s.edgeSensitivity;
+      s.cleanEdges = ["auto", "on", "off"].includes(c.cleanEdges) ? c.cleanEdges : "auto";
+      $("cleanEdges").value = s.cleanEdges;
       s.lockedColors = Array.isArray(c.lockedColors) ? c.lockedColors : [];
       s.manualPalette = Array.isArray(c.manualPalette) ? c.manualPalette : null;
       if (c.preview) {
@@ -832,7 +849,7 @@
       }
       if (c.cleanup) {
         const cl = c.cleanup;
-        s.cleanup.enabled = cl.enabled !== false;
+        s.cleanup.enabled = cl.enabled === true;
         s.cleanup.minAreaMm2 = Number.isFinite(Number(cl.minAreaMm2)) ? Number(cl.minAreaMm2) : 2;
         s.cleanup.minWidthMm = Number.isFinite(Number(cl.minWidthMm)) ? Number(cl.minWidthMm) : 0.5;
         s.cleanup.smoothEdgesMm = Number.isFinite(Number(cl.smoothEdgesMm)) ? Number(cl.smoothEdgesMm) : 0.5;
