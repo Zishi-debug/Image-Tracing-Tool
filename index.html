@@ -99,7 +99,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.5-step4</span>
+          <span class="mono">v0.4.6-step4</span>
         </div>
       </section>
 
@@ -274,22 +274,14 @@
               <span class="dot-radius-help" aria-label="Colors help">
                 <i data-icon="help"></i>
                 <span class="dot-radius-help-tooltip">
-                  <b>Colors</b> finds the main colors from a histogram. Pixels on edges are left out, so in-between
-                  colors along edges do not become extra colors.<br><br>
-                  <b>Tones</b> splits the image by lightness (good for photos like a black cat). Drag the lines on the
-                  histogram to move the splits.<br><br>
+                  Finds the main colors of the image from a histogram. Set a number of colors, or Auto.<br><br>
                   Click a color to select it. Lock keeps a color when colors are detected again; the eyedropper adds a
                   color picked from the image.
                 </span>
               </span>
             </div>
             <div class="panel-card stack-lg">
-              <div class="segmented" role="tablist">
-                <button type="button" class="segmented-btn active" data-mode="colors">Colors</button>
-                <button type="button" class="segmented-btn" data-mode="tones">Tones</button>
-              </div>
-
-              <div class="stack-sm" data-show="colors">
+              <div class="stack-sm">
                 <div class="row">
                   <label class="small-section-label" for="colorCount">Number of Colors</label>
                   <select class="select select-sm" id="colorCount">
@@ -302,7 +294,7 @@
                 </div>
               </div>
 
-              <div class="stack-sm" data-show="colors" id="similarityRow">
+              <div class="stack-sm" id="similarityRow">
                 <div class="row">
                   <label class="small-section-label" for="similarity">Merge Similar</label>
                   <div class="row-inline">
@@ -311,16 +303,6 @@
                   </div>
                 </div>
                 <input id="similarity_slider" type="range" min="3" max="40" step="1" value="12" />
-              </div>
-
-              <div class="stack-sm" data-show="tones">
-                <div class="row">
-                  <label class="small-section-label" for="toneCount">Number of Tones</label>
-                  <select class="select select-sm" id="toneCount">
-                    <option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
-                    <option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option>
-                  </select>
-                </div>
               </div>
 
               <div class="stack-sm">
@@ -383,7 +365,7 @@
                 <div class="hint">Load an image to detect its colors.</div>
               </div>
 
-              <div class="palette-actions" data-show="colors">
+              <div class="palette-actions">
                 <button type="button" class="secondary-action-button compact" id="eyedropperButton" title="Pick a color from the image">
                   <i data-icon="eyedropper" class="icon-sm"></i>Pick
                 </button>

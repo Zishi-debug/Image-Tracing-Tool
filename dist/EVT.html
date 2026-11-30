@@ -1144,7 +1144,7 @@ img, svg, canvas { display: block; }
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.5-step4</span>
+          <span class="mono">v0.4.6-step4</span>
         </div>
       </section>
 
@@ -1319,22 +1319,14 @@ img, svg, canvas { display: block; }
               <span class="dot-radius-help" aria-label="Colors help">
                 <i data-icon="help"></i>
                 <span class="dot-radius-help-tooltip">
-                  <b>Colors</b> finds the main colors from a histogram. Pixels on edges are left out, so in-between
-                  colors along edges do not become extra colors.<br><br>
-                  <b>Tones</b> splits the image by lightness (good for photos like a black cat). Drag the lines on the
-                  histogram to move the splits.<br><br>
+                  Finds the main colors of the image from a histogram. Set a number of colors, or Auto.<br><br>
                   Click a color to select it. Lock keeps a color when colors are detected again; the eyedropper adds a
                   color picked from the image.
                 </span>
               </span>
             </div>
             <div class="panel-card stack-lg">
-              <div class="segmented" role="tablist">
-                <button type="button" class="segmented-btn active" data-mode="colors">Colors</button>
-                <button type="button" class="segmented-btn" data-mode="tones">Tones</button>
-              </div>
-
-              <div class="stack-sm" data-show="colors">
+              <div class="stack-sm">
                 <div class="row">
                   <label class="small-section-label" for="colorCount">Number of Colors</label>
                   <select class="select select-sm" id="colorCount">
@@ -1347,7 +1339,7 @@ img, svg, canvas { display: block; }
                 </div>
               </div>
 
-              <div class="stack-sm" data-show="colors" id="similarityRow">
+              <div class="stack-sm" id="similarityRow">
                 <div class="row">
                   <label class="small-section-label" for="similarity">Merge Similar</label>
                   <div class="row-inline">
@@ -1356,16 +1348,6 @@ img, svg, canvas { display: block; }
                   </div>
                 </div>
                 <input id="similarity_slider" type="range" min="3" max="40" step="1" value="12" />
-              </div>
-
-              <div class="stack-sm" data-show="tones">
-                <div class="row">
-                  <label class="small-section-label" for="toneCount">Number of Tones</label>
-                  <select class="select select-sm" id="toneCount">
-                    <option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
-                    <option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option>
-                  </select>
-                </div>
               </div>
 
               <div class="stack-sm">
@@ -1428,7 +1410,7 @@ img, svg, canvas { display: block; }
                 <div class="hint">Load an image to detect its colors.</div>
               </div>
 
-              <div class="palette-actions" data-show="colors">
+              <div class="palette-actions">
                 <button type="button" class="secondary-action-button compact" id="eyedropperButton" title="Pick a color from the image">
                   <i data-icon="eyedropper" class="icon-sm"></i>Pick
                 </button>
@@ -3902,21 +3884,8 @@ img, svg, canvas { display: block; }
       // Clean Edges (default on): remove rings, halos and transition bands along edges.
       // Off: keep every detail (photos with grass, fur, fine strokes).
       const clean = p.cleanEdges !== false;
-      let paletteLab, lockedFlags, labels, thresholds = null;
-      if (p.mode === "tones") {
-        const hist = smoothed.lHistAll;
-        const levels = Math.max(2, Math.min(8, p.tones.levels));
-        thresholds = p.tones.thresholds && p.tones.thresholds.length === levels - 1
-          ? p.tones.thresholds.slice().sort((a, b) => a - b)
-          : C.multiOtsu(hist.counts, levels);
-        labels = C.assignByLightness(smoothed.L, thresholds);
-        const toneMeans = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
-        if (clean) labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
-        labels = C.majorityFilter(labels, w, h, levels, 2);
-        if (clean) labels = C.dissolveBlendBands(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, null, bandPx);
-        paletteLab = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
-        lockedFlags = paletteLab.map(() => false);
-      } else {
+      let paletteLab, lockedFlags, labels;
+      {
         let items;
         if (p.palette && p.palette.length) {
           items = p.palette.map((c) => ({ c: c.lab, locked: !!c.locked }));
@@ -3956,7 +3925,7 @@ img, svg, canvas { display: block; }
           paletteLab = paletteLab.map((c, j) => (lockedFlags[j] ? c : means[j]));
         }
       }
-      return { labels, paletteLab, lockedFlags, thresholds };
+      return { labels, paletteLab, lockedFlags };
     }
 
     function run(msg) {
@@ -3973,7 +3942,7 @@ img, svg, canvas { display: block; }
       // Stage 3: colors (cached; changing only cleanup settings does not repeat it)
       const colorKey = smoothed.key + "|" + JSON.stringify({
         mode: p.mode, colorCount: p.colorCount, similarity: p.similarity, cleanEdges: p.cleanEdges !== false,
-        locked: p.lockedColors, palette: p.palette, tones: p.tones,
+        locked: p.lockedColors, palette: p.palette,
       });
       let stage3 = cache.colors && cache.colors.key === colorKey ? cache.colors : null;
       if (!stage3) {
@@ -3988,7 +3957,7 @@ img, svg, canvas { display: block; }
       const cleaned = CL.cleanup(stage3.labels, w, h, working.pxPerMm, stage3.paletteLab, cleanupParams);
       // never hand the cached array to the main thread (transferring it would empty the cache)
       const labels = cleaned.labels === stage3.labels ? Uint8Array.from(cleaned.labels) : cleaned.labels;
-      const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags, thresholds = stage3.thresholds;
+      const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags;
       const t3 = now();
 
       const areas = C.labelAreas(labels, paletteLab.length);
@@ -4004,7 +3973,7 @@ img, svg, canvas { display: block; }
         locked: lockedFlags[j],
       }));
 
-      const hist = p.mode === "tones" ? smoothed.lHistAll : smoothed.lHistFlat;
+      const hist = p.cleanEdges !== false ? smoothed.lHistFlat : smoothed.lHistAll;
       self.postMessage(
         {
           type: "result",
@@ -4017,7 +3986,6 @@ img, svg, canvas { display: block; }
           smoothingMm: smoothingMmFor(p, working),
           labels: labels.buffer,
           palette,
-          thresholds,
           histogram: { counts: hist.counts, colors: hist.colors },
           problems: cleaned.problems.buffer,
           cleanupStats: cleaned.stats,
@@ -4190,11 +4158,8 @@ img, svg, canvas { display: block; }
     // -------------------------------------------------------------------------
     const s = {
       hasImage: false,
-      mode: "colors", // "colors" | "tones"
       colorCount: "auto",
       similarity: 12,
-      toneCount: 4,
-      thresholds: null, // tones: user-dragged thresholds (L 0..100) or null = automatic
       smoothingAuto: true,
       smoothingMm: 0.8,
       edgeSensitivity: 20,
@@ -4242,12 +4207,11 @@ img, svg, canvas { display: block; }
         edgeSensitivity: s.edgeSensitivity,
         flowMm: s.flowMm,
         cleanEdges: effectiveCleanEdges(),
-        mode: s.mode,
+        mode: "colors",
         colorCount: s.colorCount,
         similarity: s.similarity,
         lockedColors: s.lockedColors.map((c) => c.lab),
         palette: s.manualPalette,
-        tones: { levels: s.toneCount, thresholds: s.thresholds },
         cleanup: {
           enabled: s.cleanup.enabled,
           minAreaMm2: s.cleanup.minAreaMm2,
@@ -4287,7 +4251,6 @@ img, svg, canvas { display: block; }
     function applyResult(res) {
       s.result = res;
       s.labels = new Uint8Array(res.labels);
-      if (s.mode === "tones" && res.thresholds) s.thresholds = res.thresholds;
       // keep selection only for indexes that still exist
       s.selected = new Set([...s.selected].filter((i) => i < res.palette.length));
       if (s.smoothingAuto) setSmoothingInputs(res.smoothingMm);
@@ -4298,7 +4261,7 @@ img, svg, canvas { display: block; }
       renderPalette();
       drawHistogram();
       if (onResult) onResult(res);
-      const kind = s.mode === "tones" ? "tones" : "colors";
+      const kind = "colors";
       $("colorsStatus").textContent =
         `${res.palette.length} ${kind} · ${res.width}×${res.height} px · ${(res.timings.total / 1000).toFixed(2)} s · clean edges ${effectiveCleanEdges() ? "on" : "off"}`;
     }
@@ -4448,20 +4411,13 @@ img, svg, canvas { display: block; }
         return;
       }
       const maxArea = Math.max(...res.palette.map((p) => p.area), 0.0001);
-      const tones = s.mode === "tones";
       const rows = res.palette.map((p, j) => {
         const sel = s.selected.has(j) ? " selected" : "";
         let tag = "";
-        if (tones) {
-          const lo = j === 0 ? 0 : res.thresholds[j - 1];
-          const hi = j === res.palette.length - 1 ? 100 : res.thresholds[j];
-          tag = `<span class="palette-tag">L ${Math.round(lo)}–${Math.round(hi)}</span>`;
-        } else if (p.locked) {
+        if (p.locked) {
           tag = '<span class="palette-tag">locked</span>';
         }
-        const buttons = tones
-          ? ""
-          : `<button class="icon-btn${p.locked ? " on" : ""}" data-action="lock" data-index="${j}" title="${p.locked ? "Unlock" : "Lock (kept when detecting again)"}">${window.EVTIcons.svgFor(p.locked ? "lock" : "unlock", "icon-sm")}</button>
+        const buttons = `<button class="icon-btn${p.locked ? " on" : ""}" data-action="lock" data-index="${j}" title="${p.locked ? "Unlock" : "Lock (kept when detecting again)"}">${window.EVTIcons.svgFor(p.locked ? "lock" : "unlock", "icon-sm")}</button>
              <button class="icon-btn" data-action="delete" data-index="${j}" title="Remove (its pixels go to the nearest color)">${window.EVTIcons.svgFor("trash", "icon-sm")}</button>`;
         return `<div class="palette-row${sel}" data-index="${j}">
           <div class="palette-swatch" style="background:${hex(p.rgb)}"></div>
@@ -4474,7 +4430,7 @@ img, svg, canvas { display: block; }
         </div>`;
       });
       list.innerHTML = rows.join("");
-      $("mergeButton").disabled = tones || s.selected.size < 2;
+      $("mergeButton").disabled = s.selected.size < 2;
     }
 
     $("paletteList").addEventListener("click", (e) => {
@@ -4487,7 +4443,7 @@ img, svg, canvas { display: block; }
         return;
       }
       const row = e.target.closest(".palette-row");
-      if (!row || s.mode === "tones") return;
+      if (!row) return;
       const j = Number(row.dataset.index);
       if (s.selected.has(j)) s.selected.delete(j);
       else s.selected.add(j);
@@ -4807,7 +4763,7 @@ img, svg, canvas { display: block; }
     });
 
     // -------------------------------------------------------------------------
-    // Histogram (+ draggable tone thresholds)
+    // Histogram
     // -------------------------------------------------------------------------
     function histLayout() {
       const dpr = window.devicePixelRatio || 1;
@@ -4826,7 +4782,6 @@ img, svg, canvas { display: block; }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
       const res = s.result;
-      histCanvas.classList.toggle("draggable", s.mode === "tones" && !!res);
       if (!res) return;
       const { counts, colors } = res.histogram;
       const n = counts.length;
@@ -4841,20 +4796,7 @@ img, svg, canvas { display: block; }
       ctx.fillStyle = "#cbd5e1";
       ctx.fillRect(0, plotH, w, 1);
 
-      if (s.mode === "tones" && res.thresholds) {
-        res.thresholds.forEach((t) => {
-          const x = (t / 100) * w;
-          ctx.fillStyle = "#0054d7";
-          ctx.fillRect(x - 1, 0, 2, plotH);
-          ctx.beginPath();
-          ctx.arc(x, plotH + 6, 5, 0, Math.PI * 2);
-          ctx.fillStyle = "#fff";
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#0054d7";
-          ctx.stroke();
-        });
-      } else {
+      {
         // palette markers: where each color sits on the lightness axis
         res.palette.forEach((p) => {
           const x = (p.lab[0] / 100) * w;
@@ -4870,61 +4812,14 @@ img, svg, canvas { display: block; }
           ctx.stroke();
         });
       }
-      $("histogramCaption").textContent =
-        s.mode === "tones"
-          ? "Lightness histogram · drag the lines to move the splits"
-          : "Lightness histogram of flat areas (edge pixels left out) · ▲ detected colors";
+      $("histogramCaption").textContent = "Lightness histogram · ▲ detected colors";
     }
 
-    let dragIndex = -1;
-    histCanvas.addEventListener("pointerdown", (e) => {
-      if (s.mode !== "tones" || !s.result || !s.result.thresholds) return;
-      const rect = histCanvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      let best = -1, bd = 10;
-      s.result.thresholds.forEach((t, i) => {
-        const d = Math.abs((t / 100) * rect.width - x);
-        if (d < bd) { bd = d; best = i; }
-      });
-      if (best < 0) return;
-      dragIndex = best;
-      histCanvas.setPointerCapture(e.pointerId);
-    });
-    histCanvas.addEventListener("pointermove", (e) => {
-      if (dragIndex < 0) return;
-      const rect = histCanvas.getBoundingClientRect();
-      const t = s.result.thresholds;
-      const lo = dragIndex > 0 ? t[dragIndex - 1] + 1 : 1;
-      const hi = dragIndex < t.length - 1 ? t[dragIndex + 1] - 1 : 99;
-      t[dragIndex] = Math.min(hi, Math.max(lo, ((e.clientX - rect.left) / rect.width) * 100));
-      s.thresholds = t.slice();
-      drawHistogram();
-      scheduleRun(120);
-    });
-    const endDrag = () => { dragIndex = -1; };
-    histCanvas.addEventListener("pointerup", endDrag);
-    histCanvas.addEventListener("pointercancel", endDrag);
     window.addEventListener("resize", () => drawHistogram());
 
     // -------------------------------------------------------------------------
     // Controls
     // -------------------------------------------------------------------------
-    function setMode(mode) {
-      s.mode = mode;
-      document.querySelectorAll(".segmented-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
-      document.querySelectorAll("#colorsSection [data-show]").forEach((el) => {
-        el.classList.toggle("hidden", el.dataset.show !== mode);
-      });
-      s.selected.clear();
-    }
-    document.querySelectorAll(".segmented-btn").forEach((b) =>
-      b.addEventListener("click", () => {
-        if (s.mode === b.dataset.mode) return;
-        setMode(b.dataset.mode);
-        scheduleRun(0);
-      })
-    );
-
     $("colorCount").addEventListener("change", (e) => {
       s.colorCount = e.target.value;
       s.manualPalette = null;
@@ -4944,12 +4839,6 @@ img, svg, canvas { display: block; }
       s.similarity = v;
       s.manualPalette = null;
       scheduleRun();
-    });
-
-    $("toneCount").addEventListener("change", (e) => {
-      s.toneCount = Number(e.target.value);
-      s.thresholds = null; // back to automatic splits
-      scheduleRun(0);
     });
 
     function setSmoothingInputs(mm) {
@@ -5013,7 +4902,6 @@ img, svg, canvas { display: block; }
       updatePreviewVisibility();
     });
 
-    setMode("colors");
 
     // -------------------------------------------------------------------------
     // Hooks used by app.js
@@ -5022,7 +4910,6 @@ img, svg, canvas { display: block; }
       s.hasImage = true;
       s.result = null;
       s.labels = null;
-      s.thresholds = null;
       s.manualPalette = null;
       s.lockedColors = [];
       s.selected.clear();
@@ -5047,11 +4934,8 @@ img, svg, canvas { display: block; }
 
     function collectSettings() {
       return {
-        mode: s.mode,
         colorCount: s.colorCount,
         similarity: s.similarity,
-        toneCount: s.toneCount,
-        thresholds: s.mode === "tones" ? s.thresholds : null,
         smoothingAuto: s.smoothingAuto,
         smoothingMm: s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
@@ -5066,15 +4950,11 @@ img, svg, canvas { display: block; }
 
     function applySettings(c) {
       if (!c) return;
-      setMode(c.mode === "tones" ? "tones" : "colors");
       s.colorCount = c.colorCount || "auto";
       $("colorCount").value = s.colorCount;
       s.similarity = Number(c.similarity) || 12;
       $("similarity").value = $("similarity_slider").value = s.similarity;
       $("similarity").disabled = $("similarity_slider").disabled = s.colorCount !== "auto";
-      s.toneCount = Number(c.toneCount) || 4;
-      $("toneCount").value = s.toneCount;
-      s.thresholds = Array.isArray(c.thresholds) ? c.thresholds : null;
       s.smoothingAuto = c.smoothingAuto !== false;
       $("smoothingAuto").checked = s.smoothingAuto;
       s.smoothingMm = Number(c.smoothingMm) || 0.8;

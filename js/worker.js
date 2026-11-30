@@ -141,21 +141,8 @@
       // Clean Edges (default on): remove rings, halos and transition bands along edges.
       // Off: keep every detail (photos with grass, fur, fine strokes).
       const clean = p.cleanEdges !== false;
-      let paletteLab, lockedFlags, labels, thresholds = null;
-      if (p.mode === "tones") {
-        const hist = smoothed.lHistAll;
-        const levels = Math.max(2, Math.min(8, p.tones.levels));
-        thresholds = p.tones.thresholds && p.tones.thresholds.length === levels - 1
-          ? p.tones.thresholds.slice().sort((a, b) => a - b)
-          : C.multiOtsu(hist.counts, levels);
-        labels = C.assignByLightness(smoothed.L, thresholds);
-        const toneMeans = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
-        if (clean) labels = C.removeEdgeRings(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, smoothed.grad, smoothed.flatLimit, ringWalk);
-        labels = C.majorityFilter(labels, w, h, levels, 2);
-        if (clean) labels = C.dissolveBlendBands(labels, smoothed.L, smoothed.A, smoothed.B, w, h, toneMeans, null, bandPx);
-        paletteLab = C.labelMeans(labels, smoothed.L, smoothed.A, smoothed.B, levels);
-        lockedFlags = paletteLab.map(() => false);
-      } else {
+      let paletteLab, lockedFlags, labels;
+      {
         let items;
         if (p.palette && p.palette.length) {
           items = p.palette.map((c) => ({ c: c.lab, locked: !!c.locked }));
@@ -195,7 +182,7 @@
           paletteLab = paletteLab.map((c, j) => (lockedFlags[j] ? c : means[j]));
         }
       }
-      return { labels, paletteLab, lockedFlags, thresholds };
+      return { labels, paletteLab, lockedFlags };
     }
 
     function run(msg) {
@@ -212,7 +199,7 @@
       // Stage 3: colors (cached; changing only cleanup settings does not repeat it)
       const colorKey = smoothed.key + "|" + JSON.stringify({
         mode: p.mode, colorCount: p.colorCount, similarity: p.similarity, cleanEdges: p.cleanEdges !== false,
-        locked: p.lockedColors, palette: p.palette, tones: p.tones,
+        locked: p.lockedColors, palette: p.palette,
       });
       let stage3 = cache.colors && cache.colors.key === colorKey ? cache.colors : null;
       if (!stage3) {
@@ -227,7 +214,7 @@
       const cleaned = CL.cleanup(stage3.labels, w, h, working.pxPerMm, stage3.paletteLab, cleanupParams);
       // never hand the cached array to the main thread (transferring it would empty the cache)
       const labels = cleaned.labels === stage3.labels ? Uint8Array.from(cleaned.labels) : cleaned.labels;
-      const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags, thresholds = stage3.thresholds;
+      const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags;
       const t3 = now();
 
       const areas = C.labelAreas(labels, paletteLab.length);
@@ -243,7 +230,7 @@
         locked: lockedFlags[j],
       }));
 
-      const hist = p.mode === "tones" ? smoothed.lHistAll : smoothed.lHistFlat;
+      const hist = p.cleanEdges !== false ? smoothed.lHistFlat : smoothed.lHistAll;
       self.postMessage(
         {
           type: "result",
@@ -256,7 +243,6 @@
           smoothingMm: smoothingMmFor(p, working),
           labels: labels.buffer,
           palette,
-          thresholds,
           histogram: { counts: hist.counts, colors: hist.colors },
           problems: cleaned.problems.buffer,
           cleanupStats: cleaned.stats,
