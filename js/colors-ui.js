@@ -21,6 +21,7 @@
       smoothingAuto: true,
       smoothingMm: 0.8,
       edgeSensitivity: 20,
+      flowMm: 0,
       cleanEdges: "auto", // "auto" | "on" | "off"
       lockedColors: [], // auto mode: colors that must stay (locked or picked) [{lab}]
       manualPalette: null, // after delete / merge: the palette is fixed until "Re-detect"
@@ -60,6 +61,7 @@
         targetPxPerMm: 12,
         smoothingMm: s.smoothingAuto ? "auto" : s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
+        flowMm: s.flowMm,
         cleanEdges: effectiveCleanEdges(),
         mode: s.mode,
         colorCount: s.colorCount,
@@ -732,6 +734,11 @@
       $("smoothingAuto").checked = false;
       scheduleRun();
     });
+    pair("flow", "flow_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.flowMm = Math.min(5, Math.max(0, v));
+      scheduleRun(250);
+    });
     pair("edgeSensitivity", "edgeSensitivity_slider", (v) => {
       if (!Number.isFinite(v)) return;
       s.edgeSensitivity = Math.min(60, Math.max(5, v));
@@ -817,6 +824,7 @@
         smoothingAuto: s.smoothingAuto,
         smoothingMm: s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
+        flowMm: s.flowMm,
         cleanEdges: s.cleanEdges,
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
@@ -842,6 +850,8 @@
       setSmoothingInputs(s.smoothingMm);
       s.edgeSensitivity = Number(c.edgeSensitivity) || 20;
       $("edgeSensitivity").value = $("edgeSensitivity_slider").value = s.edgeSensitivity;
+      s.flowMm = Number.isFinite(Number(c.flowMm)) ? Number(c.flowMm) : 0;
+      $("flow").value = $("flow_slider").value = s.flowMm;
       s.cleanEdges = ["auto", "on", "off"].includes(c.cleanEdges) ? c.cleanEdges : "auto";
       $("cleanEdges").value = s.cleanEdges;
       s.lockedColors = Array.isArray(c.lockedColors) ? c.lockedColors : [];

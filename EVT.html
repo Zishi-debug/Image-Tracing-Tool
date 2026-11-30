@@ -1132,7 +1132,7 @@ img, svg, canvas { display: block; }
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.1-step4</span>
+          <span class="mono">v0.4.2-step4</span>
         </div>
       </section>
 
@@ -1367,6 +1367,18 @@ img, svg, canvas { display: block; }
                 </div>
                 <input id="smoothing_slider" type="range" min="0" max="3" step="0.05" value="0.8" />
                 <div class="hint">Evens out areas (stipple, grain, blotches) but keeps real edges sharp, so colors do not bleed and no rings form along outlines. Detail smaller than this size is removed. 0 = no smoothing at all.</div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="flow">Follow Strokes</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="flow" type="number" min="0" max="5" step="0.1" value="0" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="flow_slider" type="range" min="0" max="5" step="0.1" value="0" />
+                <div class="hint">Smooths only along the direction of the texture, so grass blades, hair or wood grain become long strokes instead of dashes and blobs. Try 1–2 mm. 0 = off. Takes longer.</div>
               </div>
 
               <div class="stack-sm">
@@ -2086,6 +2098,58 @@ img, svg, canvas { display: block; }
     return out;
   }
 
+  // Upscaling with a Catmull-Rom (bicubic) filter. Used for low-resolution images: thin features
+  // (grass blades, whiskers, fine lines) get smooth, tapering edges instead of 1-pixel stairs, so they
+  // survive color separation as thin shapes with pointed tips.
+  function cubicWeights(t) {
+    const t2 = t * t, t3 = t2 * t;
+    return [
+      -0.5 * t3 + t2 - 0.5 * t,
+      1.5 * t3 - 2.5 * t2 + 1,
+      -1.5 * t3 + 2 * t2 + 0.5 * t,
+      0.5 * t3 - 0.5 * t2,
+    ];
+  }
+  function upscaleRGBA(rgba, w, h, nw, nh) {
+    const sx = w / nw, sy = h / nh;
+    // horizontal pass
+    const tmp = new Float32Array(nw * h * 4);
+    const xi = new Int32Array(nw * 4), xw = new Float32Array(nw * 4);
+    for (let x = 0; x < nw; x++) {
+      const fx = (x + 0.5) * sx - 0.5, x0 = Math.floor(fx);
+      const wts = cubicWeights(fx - x0);
+      for (let k = 0; k < 4; k++) { xi[x * 4 + k] = Math.min(w - 1, Math.max(0, x0 - 1 + k)); xw[x * 4 + k] = wts[k]; }
+    }
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < nw; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < 4; k++) {
+          const p = (y * w + xi[x * 4 + k]) * 4, f = xw[x * 4 + k];
+          r += rgba[p] * f; g += rgba[p + 1] * f; b += rgba[p + 2] * f; a += rgba[p + 3] * f;
+        }
+        const q = (y * nw + x) * 4;
+        tmp[q] = r; tmp[q + 1] = g; tmp[q + 2] = b; tmp[q + 3] = a;
+      }
+    }
+    // vertical pass
+    const out = new Uint8ClampedArray(nw * nh * 4);
+    for (let y = 0; y < nh; y++) {
+      const fy = (y + 0.5) * sy - 0.5, y0 = Math.floor(fy);
+      const wts = cubicWeights(fy - y0);
+      const ys = [0, 1, 2, 3].map((k) => Math.min(h - 1, Math.max(0, y0 - 1 + k)));
+      for (let x = 0; x < nw; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < 4; k++) {
+          const p = (ys[k] * nw + x) * 4, f = wts[k];
+          r += tmp[p] * f; g += tmp[p + 1] * f; b += tmp[p + 2] * f; a += tmp[p + 3] * f;
+        }
+        const q = (y * nw + x) * 4;
+        out[q] = r; out[q + 1] = g; out[q + 2] = b; out[q + 3] = a;
+      }
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------------------
   // Gaussian blur approximated by three box blurs (cost does not depend on radius)
   // ---------------------------------------------------------------------------
@@ -2193,6 +2257,83 @@ img, svg, canvas { display: block; }
       }
     }
     return { L: outL, A: outA, B: outB };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Flow smoothing ("follow strokes"): blur only ALONG the local direction of texture, never across it.
+  // Grass blades, hair, wood grain and brush strokes alternate light and dark along their length; plain
+  // color separation cuts them into dashes and blobs. Smoothing along the stroke joins each blade into
+  // one long shape while neighbouring blades stay apart.
+  //   lengthPx: how far to smooth along the stroke (half length, in pixels)
+  //   rhoPx:    size of the area used to measure the direction
+  // Direction comes from the structure tensor; where there is no clear direction the blur is shorter.
+  // ---------------------------------------------------------------------------
+  function flowSmooth(L, A, B, w, h, lengthPx, rhoPx) {
+    const n = w * h;
+    if (!(lengthPx >= 1)) return { L: L.slice(), A: A.slice(), B: B.slice() };
+    // structure tensor from all three channels
+    const J11 = new Float32Array(n), J12 = new Float32Array(n), J22 = new Float32Array(n);
+    for (const P of [L, A, B]) {
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x;
+          const gx = (P[i - w + 1] + 2 * P[i + 1] + P[i + w + 1] - P[i - w - 1] - 2 * P[i - 1] - P[i + w - 1]) / 8;
+          const gy = (P[i + w - 1] + 2 * P[i + w] + P[i + w + 1] - P[i - w - 1] - 2 * P[i - w] - P[i - w + 1]) / 8;
+          J11[i] += gx * gx; J12[i] += gx * gy; J22[i] += gy * gy;
+        }
+      }
+    }
+    const S11 = gaussianBlur(J11, w, h, rhoPx), S12 = gaussianBlur(J12, w, h, rhoPx), S22 = gaussianBlur(J22, w, h, rhoPx);
+    const tx = new Float32Array(n), ty = new Float32Array(n), reach = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = S11[i], b = S12[i], c = S22[i];
+      const tr = a + c, det = Math.sqrt((a - c) * (a - c) + 4 * b * b);
+      const l1 = (tr + det) / 2, l2 = (tr - det) / 2;
+      // tangent = eigenvector of the smaller eigenvalue (along the stroke)
+      let vx = b, vy = l2 - a;
+      if (Math.abs(vx) + Math.abs(vy) < 1e-9) { vx = l2 - c; vy = b; }
+      if (Math.abs(vx) + Math.abs(vy) < 1e-9) { vx = 1; vy = 0; }
+      const len = Math.hypot(vx, vy);
+      tx[i] = vx / len; ty[i] = vy / len;
+      const anis = tr > 1e-6 ? (l1 - l2) / (l1 + l2 + 1e-6) : 0;
+      reach[i] = lengthPx * Math.min(1, anis * 1.5); // clear direction: full length
+    }
+    const steps = Math.ceil(lengthPx);
+    const sample = (P, x, y) => {
+      x = Math.min(w - 1.001, Math.max(0, x)); y = Math.min(h - 1.001, Math.max(0, y));
+      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * w + x0;
+      return (P[i] * (1 - fx) + P[i + 1] * fx) * (1 - fy) + (P[i + w] * (1 - fx) + P[i + w + 1] * fx) * fy;
+    };
+    const out = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    const planes = [L, A, B];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const r = reach[i];
+        if (r < 0.75) { out[0][i] = L[i]; out[1][i] = A[i]; out[2][i] = B[i]; continue; }
+        const sig2 = 2 * (r / 2) * (r / 2);
+        let wsum = 0, s0 = 0, s1 = 0, s2 = 0;
+        // follow the flow in both directions (re-reading the direction at every step: curved strokes)
+        for (const dir of [1, -1]) {
+          let px = x, py = y, dx = tx[i] * dir, dy = ty[i] * dir;
+          for (let k = dir === 1 ? 0 : 1; k <= steps && k <= r; k++) {
+            if (k > 0) {
+              const j = (Math.round(py) | 0) * w + (Math.round(px) | 0);
+              let nx = tx[j], ny = ty[j];
+              if (nx * dx + ny * dy < 0) { nx = -nx; ny = -ny; }
+              dx = nx; dy = ny;
+              px += dx; py += dy;
+              if (px < 0 || py < 0 || px > w - 1 || py > h - 1) break;
+            }
+            const wt = Math.exp(-(k * k) / sig2);
+            s0 += sample(planes[0], px, py) * wt; s1 += sample(planes[1], px, py) * wt; s2 += sample(planes[2], px, py) * wt;
+            wsum += wt;
+          }
+        }
+        out[0][i] = s0 / wsum; out[1][i] = s1 / wsum; out[2][i] = s2 / wsum;
+      }
+    }
+    return { L: out[0], A: out[1], B: out[2] };
   }
 
   // ---------------------------------------------------------------------------
@@ -2637,8 +2778,18 @@ img, svg, canvas { display: block; }
           let best = src[i], bc = own;
           for (let j = 0; j < k; j++) if (counts[j] > bc) { bc = counts[j]; best = j; }
           // Change when a clear majority disagrees, or when the pixel is (almost) alone:
-          // 2 or fewer of its own color in 3x3. A real 1-pixel-wide line has 3, so it stays.
-          dst[i] = bc >= 5 || (own <= 2 && bc >= 3) ? best : src[i];
+          // 2 or fewer of its own color in 3x3.
+          let change = bc >= 5 || (own <= 2 && bc >= 3);
+          // ...but never cut a thin line: if the pixel has its own color on two opposite sides
+          // (left+right, up+down or a diagonal pair) it is part of a line (grass blade, whisker)
+          if (change && own >= 3 && x > 0 && y > 0 && x < w - 1 && y < h - 1) {
+            const c = src[i];
+            if ((src[i - 1] === c && src[i + 1] === c) || (src[i - w] === c && src[i + w] === c) ||
+                (src[i - w - 1] === c && src[i + w + 1] === c) || (src[i - w + 1] === c && src[i + w - 1] === c)) {
+              change = false;
+            }
+          }
+          dst[i] = change ? best : src[i];
         }
       }
       const t = src; src = dst; dst = t;
@@ -2787,8 +2938,8 @@ img, svg, canvas { display: block; }
   }
 
   EVT.color = {
-    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
-    rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, gaussianBlur, gradientMagnitude, percentile,
+    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, flowSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
+    rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, upscaleRGBA, gaussianBlur, gradientMagnitude, percentile,
     labHistogram, kmeans, mergeClusters, deltaE, assignNearest, assignByLightness, majorityFilter,
     labelAreas, labelMeans, lightnessHistogram, multiOtsu,
   };
@@ -3356,8 +3507,32 @@ img, svg, canvas { display: block; }
       walk(edgeEnds(e)[0], e, true); // loop without nodes (e.g. an island inside one other area)
     }
 
+    // ---- width of every area (average: 2 x area / border length). Thin shapes (grass blades, lines)
+    // get a smaller simplify tolerance, otherwise their two sides would be pulled across each other.
+    const border = new Float64Array(count);
+    for (let e = 0; e < nE; e++) {
+      if (!isB[e]) continue;
+      let a, b;
+      if (e < nH) { const y = Math.floor(e / w), x = e - y * w; a = R(x, y - 1); b = R(x, y); }
+      else { const k = e - nH, y = Math.floor(k / W1), x = k - y * W1; a = R(x - 1, y); b = R(x, y); }
+      if (a >= 0) border[a]++;
+      if (b >= 0) border[b]++;
+    }
+    const widthOf = (r) => (r < 0 || !border[r] ? Infinity : (2 * areas[r]) / border[r]);
+    const sidesOf = (e) => {
+      if (e < nH) { const y = Math.floor(e / w), x = e - y * w; return [R(x, y - 1), R(x, y)]; }
+      const k = e - nH, y = Math.floor(k / W1), x = k - y * W1;
+      return [R(x - 1, y), R(x, y)];
+    };
+    const firstEdge = new Int32Array(chains.length).fill(-1);
+    for (let e = 0; e < nE; e++) if (isB[e] && firstEdge[chainOf[e]] < 0) firstEdge[chainOf[e]] = e;
+
     // ---- simplify each chain once
-    for (const ch of chains) {
+    for (let ci = 0; ci < chains.length; ci++) {
+      const ch = chains[ci];
+      const [ra, rb] = sidesOf(firstEdge[ci]);
+      const thin = Math.min(widthOf(ra), widthOf(rb));
+      const tolC = Math.max(0.25, Math.min(tol, 0.5 * thin));
       const cs = ch.corners;
       const m = cs.length;
       let P;
@@ -3368,7 +3543,7 @@ img, svg, canvas { display: block; }
           const a = cs[i], b = cs[i + 1];
           P.push(((a % W1) + (b % W1)) / 2, (Math.floor(a / W1) + Math.floor(b / W1)) / 2);
         }
-        const keep = dpClosed(P, tol);
+        const keep = dpClosed(P, tolC);
         const Q = [];
         for (const i of keep) Q.push(P[i * 2], P[i * 2 + 1]);
         ch.anchors = makeAnchors(Q, true, smooth, cornerCos);
@@ -3380,7 +3555,7 @@ img, svg, canvas { display: block; }
           if (m > 2) P.push(((a % W1) + (b % W1)) / 2, (Math.floor(a / W1) + Math.floor(b / W1)) / 2);
         }
         P.push(cs[m - 1] % W1, Math.floor(cs[m - 1] / W1));
-        const keep = dpOpen(P, tol);
+        const keep = dpOpen(P, tolC);
         const Q = [];
         for (const i of keep) Q.push(P[i * 2], P[i * 2 + 1]);
         ch.anchors = makeAnchors(Q, false, smooth, cornerCos);
@@ -3536,13 +3711,22 @@ img, svg, canvas { display: block; }
 
     // Stage 1: working resolution + Lab
     function getWorking(params) {
-      const key = `${params.maxPixels}|${params.targetPxPerMm}`;
+      // Low-resolution images (under 6 px/mm, e.g. 72 ppi = 2.8 px/mm) are enlarged up to 2x with a
+      // smooth filter so thin features (grass blades, lines) keep their shape. Only when detail is
+      // wanted: Smoothing set by hand below 0.3 mm. With Auto or stronger smoothing the detail is
+      // smoothed away anyway, so it would only cost time. High-resolution images are only reduced.
+      const detail = params.smoothingMm !== "auto" && (Number(params.smoothingMm) || 0) < 0.3;
+      const key = `${params.maxPixels}|${params.targetPxPerMm}|${detail}`;
       if (cache.working && cache.working.key === key) return cache.working;
       const { width: w, height: h, pxPerMm } = source;
-      const scale = Math.min(1, params.targetPxPerMm / pxPerMm, Math.sqrt(params.maxPixels / (w * h)));
+      let scale = detail && pxPerMm < 6
+        ? Math.max(1, Math.min(2, params.targetPxPerMm / pxPerMm))
+        : Math.min(1, params.targetPxPerMm / pxPerMm);
+      // enlarged images are capped lower (4 MP) to keep it quick
+      scale = Math.min(scale, Math.sqrt((scale > 1 ? Math.min(4e6, params.maxPixels) : params.maxPixels) / (w * h)));
       const nw = Math.max(1, Math.round(w * scale));
       const nh = Math.max(1, Math.round(h * scale));
-      const rgba = C.resizeRGBA(source.rgba, w, h, nw, nh);
+      const rgba = scale > 1 ? C.upscaleRGBA(source.rgba, w, h, nw, nh) : C.resizeRGBA(source.rgba, w, h, nw, nh);
       const lab = C.rgbaToLabPlanes(rgba, nw * nh);
       const auto = C.estimateSmoothingPx(lab.L, nw, nh);
       const workPxPerMm = pxPerMm * (nw / w);
@@ -3572,7 +3756,8 @@ img, svg, canvas { display: block; }
       const auto = params.smoothingMm === "auto";
       const smoothingMm = smoothingMmFor(params, working);
       const edge = Number(params.edgeSensitivity) || 20;
-      const key = `${working.key}|${auto ? "auto" : "manual"}|${smoothingMm}|${edge}`;
+      const flowMm = Math.max(0, Number(params.flowMm) || 0);
+      const key = `${working.key}|${auto ? "auto" : "manual"}|${smoothingMm}|${edge}|${flowMm}`;
       if (cache.smoothed && cache.smoothed.key === key) return cache.smoothed;
       const { width: w, height: h } = working;
       const t = auto ? working.textureSigmaPx : 0;
@@ -3581,7 +3766,11 @@ img, svg, canvas { display: block; }
         A: C.gaussianBlur(working.A, w, h, t),
         B: C.gaussianBlur(working.B, w, h, t),
       } : { L: working.L, A: working.A, B: working.B };
-      const { L, A, B } = C.rollingGuidanceSmooth(pre.L, pre.A, pre.B, w, h, smoothingMm * working.pxPerMm, edge, 2);
+      // Follow Strokes: smooth along the direction of the texture (grass, hair, grain)
+      const flowed = flowMm > 0
+        ? C.flowSmooth(pre.L, pre.A, pre.B, w, h, flowMm * working.pxPerMm, Math.max(1.5, 0.4 * working.pxPerMm))
+        : pre;
+      const { L, A, B } = C.rollingGuidanceSmooth(flowed.L, flowed.A, flowed.B, w, h, smoothingMm * working.pxPerMm, edge, 2);
       const grad = C.gradientMagnitude(L, A, B, w, h);
       // "Flat" = the calmest 70 % of pixels (and anything below 2 ΔE/px). With Clean Edges on, edge
       // pixels (in-between colors) are left out of the histogram.
@@ -3933,6 +4122,7 @@ img, svg, canvas { display: block; }
       smoothingAuto: true,
       smoothingMm: 0.8,
       edgeSensitivity: 20,
+      flowMm: 0,
       cleanEdges: "auto", // "auto" | "on" | "off"
       lockedColors: [], // auto mode: colors that must stay (locked or picked) [{lab}]
       manualPalette: null, // after delete / merge: the palette is fixed until "Re-detect"
@@ -3972,6 +4162,7 @@ img, svg, canvas { display: block; }
         targetPxPerMm: 12,
         smoothingMm: s.smoothingAuto ? "auto" : s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
+        flowMm: s.flowMm,
         cleanEdges: effectiveCleanEdges(),
         mode: s.mode,
         colorCount: s.colorCount,
@@ -4644,6 +4835,11 @@ img, svg, canvas { display: block; }
       $("smoothingAuto").checked = false;
       scheduleRun();
     });
+    pair("flow", "flow_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.flowMm = Math.min(5, Math.max(0, v));
+      scheduleRun(250);
+    });
     pair("edgeSensitivity", "edgeSensitivity_slider", (v) => {
       if (!Number.isFinite(v)) return;
       s.edgeSensitivity = Math.min(60, Math.max(5, v));
@@ -4729,6 +4925,7 @@ img, svg, canvas { display: block; }
         smoothingAuto: s.smoothingAuto,
         smoothingMm: s.smoothingMm,
         edgeSensitivity: s.edgeSensitivity,
+        flowMm: s.flowMm,
         cleanEdges: s.cleanEdges,
         lockedColors: s.lockedColors,
         manualPalette: s.manualPalette,
@@ -4754,6 +4951,8 @@ img, svg, canvas { display: block; }
       setSmoothingInputs(s.smoothingMm);
       s.edgeSensitivity = Number(c.edgeSensitivity) || 20;
       $("edgeSensitivity").value = $("edgeSensitivity_slider").value = s.edgeSensitivity;
+      s.flowMm = Number.isFinite(Number(c.flowMm)) ? Number(c.flowMm) : 0;
+      $("flow").value = $("flow_slider").value = s.flowMm;
       s.cleanEdges = ["auto", "on", "off"].includes(c.cleanEdges) ? c.cleanEdges : "auto";
       $("cleanEdges").value = s.cleanEdges;
       s.lockedColors = Array.isArray(c.lockedColors) ? c.lockedColors : [];

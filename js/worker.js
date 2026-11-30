@@ -26,13 +26,22 @@
 
     // Stage 1: working resolution + Lab
     function getWorking(params) {
-      const key = `${params.maxPixels}|${params.targetPxPerMm}`;
+      // Low-resolution images (under 6 px/mm, e.g. 72 ppi = 2.8 px/mm) are enlarged up to 2x with a
+      // smooth filter so thin features (grass blades, lines) keep their shape. Only when detail is
+      // wanted: Smoothing set by hand below 0.3 mm. With Auto or stronger smoothing the detail is
+      // smoothed away anyway, so it would only cost time. High-resolution images are only reduced.
+      const detail = params.smoothingMm !== "auto" && (Number(params.smoothingMm) || 0) < 0.3;
+      const key = `${params.maxPixels}|${params.targetPxPerMm}|${detail}`;
       if (cache.working && cache.working.key === key) return cache.working;
       const { width: w, height: h, pxPerMm } = source;
-      const scale = Math.min(1, params.targetPxPerMm / pxPerMm, Math.sqrt(params.maxPixels / (w * h)));
+      let scale = detail && pxPerMm < 6
+        ? Math.max(1, Math.min(2, params.targetPxPerMm / pxPerMm))
+        : Math.min(1, params.targetPxPerMm / pxPerMm);
+      // enlarged images are capped lower (4 MP) to keep it quick
+      scale = Math.min(scale, Math.sqrt((scale > 1 ? Math.min(4e6, params.maxPixels) : params.maxPixels) / (w * h)));
       const nw = Math.max(1, Math.round(w * scale));
       const nh = Math.max(1, Math.round(h * scale));
-      const rgba = C.resizeRGBA(source.rgba, w, h, nw, nh);
+      const rgba = scale > 1 ? C.upscaleRGBA(source.rgba, w, h, nw, nh) : C.resizeRGBA(source.rgba, w, h, nw, nh);
       const lab = C.rgbaToLabPlanes(rgba, nw * nh);
       const auto = C.estimateSmoothingPx(lab.L, nw, nh);
       const workPxPerMm = pxPerMm * (nw / w);
@@ -62,7 +71,8 @@
       const auto = params.smoothingMm === "auto";
       const smoothingMm = smoothingMmFor(params, working);
       const edge = Number(params.edgeSensitivity) || 20;
-      const key = `${working.key}|${auto ? "auto" : "manual"}|${smoothingMm}|${edge}`;
+      const flowMm = Math.max(0, Number(params.flowMm) || 0);
+      const key = `${working.key}|${auto ? "auto" : "manual"}|${smoothingMm}|${edge}|${flowMm}`;
       if (cache.smoothed && cache.smoothed.key === key) return cache.smoothed;
       const { width: w, height: h } = working;
       const t = auto ? working.textureSigmaPx : 0;
@@ -71,7 +81,11 @@
         A: C.gaussianBlur(working.A, w, h, t),
         B: C.gaussianBlur(working.B, w, h, t),
       } : { L: working.L, A: working.A, B: working.B };
-      const { L, A, B } = C.rollingGuidanceSmooth(pre.L, pre.A, pre.B, w, h, smoothingMm * working.pxPerMm, edge, 2);
+      // Follow Strokes: smooth along the direction of the texture (grass, hair, grain)
+      const flowed = flowMm > 0
+        ? C.flowSmooth(pre.L, pre.A, pre.B, w, h, flowMm * working.pxPerMm, Math.max(1.5, 0.4 * working.pxPerMm))
+        : pre;
+      const { L, A, B } = C.rollingGuidanceSmooth(flowed.L, flowed.A, flowed.B, w, h, smoothingMm * working.pxPerMm, edge, 2);
       const grad = C.gradientMagnitude(L, A, B, w, h);
       // "Flat" = the calmest 70 % of pixels (and anything below 2 ΔE/px). With Clean Edges on, edge
       // pixels (in-between colors) are left out of the histogram.

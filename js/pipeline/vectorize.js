@@ -199,8 +199,32 @@
       walk(edgeEnds(e)[0], e, true); // loop without nodes (e.g. an island inside one other area)
     }
 
+    // ---- width of every area (average: 2 x area / border length). Thin shapes (grass blades, lines)
+    // get a smaller simplify tolerance, otherwise their two sides would be pulled across each other.
+    const border = new Float64Array(count);
+    for (let e = 0; e < nE; e++) {
+      if (!isB[e]) continue;
+      let a, b;
+      if (e < nH) { const y = Math.floor(e / w), x = e - y * w; a = R(x, y - 1); b = R(x, y); }
+      else { const k = e - nH, y = Math.floor(k / W1), x = k - y * W1; a = R(x - 1, y); b = R(x, y); }
+      if (a >= 0) border[a]++;
+      if (b >= 0) border[b]++;
+    }
+    const widthOf = (r) => (r < 0 || !border[r] ? Infinity : (2 * areas[r]) / border[r]);
+    const sidesOf = (e) => {
+      if (e < nH) { const y = Math.floor(e / w), x = e - y * w; return [R(x, y - 1), R(x, y)]; }
+      const k = e - nH, y = Math.floor(k / W1), x = k - y * W1;
+      return [R(x - 1, y), R(x, y)];
+    };
+    const firstEdge = new Int32Array(chains.length).fill(-1);
+    for (let e = 0; e < nE; e++) if (isB[e] && firstEdge[chainOf[e]] < 0) firstEdge[chainOf[e]] = e;
+
     // ---- simplify each chain once
-    for (const ch of chains) {
+    for (let ci = 0; ci < chains.length; ci++) {
+      const ch = chains[ci];
+      const [ra, rb] = sidesOf(firstEdge[ci]);
+      const thin = Math.min(widthOf(ra), widthOf(rb));
+      const tolC = Math.max(0.25, Math.min(tol, 0.5 * thin));
       const cs = ch.corners;
       const m = cs.length;
       let P;
@@ -211,7 +235,7 @@
           const a = cs[i], b = cs[i + 1];
           P.push(((a % W1) + (b % W1)) / 2, (Math.floor(a / W1) + Math.floor(b / W1)) / 2);
         }
-        const keep = dpClosed(P, tol);
+        const keep = dpClosed(P, tolC);
         const Q = [];
         for (const i of keep) Q.push(P[i * 2], P[i * 2 + 1]);
         ch.anchors = makeAnchors(Q, true, smooth, cornerCos);
@@ -223,7 +247,7 @@
           if (m > 2) P.push(((a % W1) + (b % W1)) / 2, (Math.floor(a / W1) + Math.floor(b / W1)) / 2);
         }
         P.push(cs[m - 1] % W1, Math.floor(cs[m - 1] / W1));
-        const keep = dpOpen(P, tol);
+        const keep = dpOpen(P, tolC);
         const Q = [];
         for (const i of keep) Q.push(P[i * 2], P[i * 2 + 1]);
         ch.anchors = makeAnchors(Q, false, smooth, cornerCos);

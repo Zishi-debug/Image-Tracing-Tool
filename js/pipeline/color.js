@@ -133,6 +133,58 @@
     return out;
   }
 
+  // Upscaling with a Catmull-Rom (bicubic) filter. Used for low-resolution images: thin features
+  // (grass blades, whiskers, fine lines) get smooth, tapering edges instead of 1-pixel stairs, so they
+  // survive color separation as thin shapes with pointed tips.
+  function cubicWeights(t) {
+    const t2 = t * t, t3 = t2 * t;
+    return [
+      -0.5 * t3 + t2 - 0.5 * t,
+      1.5 * t3 - 2.5 * t2 + 1,
+      -1.5 * t3 + 2 * t2 + 0.5 * t,
+      0.5 * t3 - 0.5 * t2,
+    ];
+  }
+  function upscaleRGBA(rgba, w, h, nw, nh) {
+    const sx = w / nw, sy = h / nh;
+    // horizontal pass
+    const tmp = new Float32Array(nw * h * 4);
+    const xi = new Int32Array(nw * 4), xw = new Float32Array(nw * 4);
+    for (let x = 0; x < nw; x++) {
+      const fx = (x + 0.5) * sx - 0.5, x0 = Math.floor(fx);
+      const wts = cubicWeights(fx - x0);
+      for (let k = 0; k < 4; k++) { xi[x * 4 + k] = Math.min(w - 1, Math.max(0, x0 - 1 + k)); xw[x * 4 + k] = wts[k]; }
+    }
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < nw; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < 4; k++) {
+          const p = (y * w + xi[x * 4 + k]) * 4, f = xw[x * 4 + k];
+          r += rgba[p] * f; g += rgba[p + 1] * f; b += rgba[p + 2] * f; a += rgba[p + 3] * f;
+        }
+        const q = (y * nw + x) * 4;
+        tmp[q] = r; tmp[q + 1] = g; tmp[q + 2] = b; tmp[q + 3] = a;
+      }
+    }
+    // vertical pass
+    const out = new Uint8ClampedArray(nw * nh * 4);
+    for (let y = 0; y < nh; y++) {
+      const fy = (y + 0.5) * sy - 0.5, y0 = Math.floor(fy);
+      const wts = cubicWeights(fy - y0);
+      const ys = [0, 1, 2, 3].map((k) => Math.min(h - 1, Math.max(0, y0 - 1 + k)));
+      for (let x = 0; x < nw; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < 4; k++) {
+          const p = (ys[k] * nw + x) * 4, f = wts[k];
+          r += tmp[p] * f; g += tmp[p + 1] * f; b += tmp[p + 2] * f; a += tmp[p + 3] * f;
+        }
+        const q = (y * nw + x) * 4;
+        out[q] = r; out[q + 1] = g; out[q + 2] = b; out[q + 3] = a;
+      }
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------------------
   // Gaussian blur approximated by three box blurs (cost does not depend on radius)
   // ---------------------------------------------------------------------------
@@ -240,6 +292,83 @@
       }
     }
     return { L: outL, A: outA, B: outB };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Flow smoothing ("follow strokes"): blur only ALONG the local direction of texture, never across it.
+  // Grass blades, hair, wood grain and brush strokes alternate light and dark along their length; plain
+  // color separation cuts them into dashes and blobs. Smoothing along the stroke joins each blade into
+  // one long shape while neighbouring blades stay apart.
+  //   lengthPx: how far to smooth along the stroke (half length, in pixels)
+  //   rhoPx:    size of the area used to measure the direction
+  // Direction comes from the structure tensor; where there is no clear direction the blur is shorter.
+  // ---------------------------------------------------------------------------
+  function flowSmooth(L, A, B, w, h, lengthPx, rhoPx) {
+    const n = w * h;
+    if (!(lengthPx >= 1)) return { L: L.slice(), A: A.slice(), B: B.slice() };
+    // structure tensor from all three channels
+    const J11 = new Float32Array(n), J12 = new Float32Array(n), J22 = new Float32Array(n);
+    for (const P of [L, A, B]) {
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x;
+          const gx = (P[i - w + 1] + 2 * P[i + 1] + P[i + w + 1] - P[i - w - 1] - 2 * P[i - 1] - P[i + w - 1]) / 8;
+          const gy = (P[i + w - 1] + 2 * P[i + w] + P[i + w + 1] - P[i - w - 1] - 2 * P[i - w] - P[i - w + 1]) / 8;
+          J11[i] += gx * gx; J12[i] += gx * gy; J22[i] += gy * gy;
+        }
+      }
+    }
+    const S11 = gaussianBlur(J11, w, h, rhoPx), S12 = gaussianBlur(J12, w, h, rhoPx), S22 = gaussianBlur(J22, w, h, rhoPx);
+    const tx = new Float32Array(n), ty = new Float32Array(n), reach = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = S11[i], b = S12[i], c = S22[i];
+      const tr = a + c, det = Math.sqrt((a - c) * (a - c) + 4 * b * b);
+      const l1 = (tr + det) / 2, l2 = (tr - det) / 2;
+      // tangent = eigenvector of the smaller eigenvalue (along the stroke)
+      let vx = b, vy = l2 - a;
+      if (Math.abs(vx) + Math.abs(vy) < 1e-9) { vx = l2 - c; vy = b; }
+      if (Math.abs(vx) + Math.abs(vy) < 1e-9) { vx = 1; vy = 0; }
+      const len = Math.hypot(vx, vy);
+      tx[i] = vx / len; ty[i] = vy / len;
+      const anis = tr > 1e-6 ? (l1 - l2) / (l1 + l2 + 1e-6) : 0;
+      reach[i] = lengthPx * Math.min(1, anis * 1.5); // clear direction: full length
+    }
+    const steps = Math.ceil(lengthPx);
+    const sample = (P, x, y) => {
+      x = Math.min(w - 1.001, Math.max(0, x)); y = Math.min(h - 1.001, Math.max(0, y));
+      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * w + x0;
+      return (P[i] * (1 - fx) + P[i + 1] * fx) * (1 - fy) + (P[i + w] * (1 - fx) + P[i + w + 1] * fx) * fy;
+    };
+    const out = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    const planes = [L, A, B];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const r = reach[i];
+        if (r < 0.75) { out[0][i] = L[i]; out[1][i] = A[i]; out[2][i] = B[i]; continue; }
+        const sig2 = 2 * (r / 2) * (r / 2);
+        let wsum = 0, s0 = 0, s1 = 0, s2 = 0;
+        // follow the flow in both directions (re-reading the direction at every step: curved strokes)
+        for (const dir of [1, -1]) {
+          let px = x, py = y, dx = tx[i] * dir, dy = ty[i] * dir;
+          for (let k = dir === 1 ? 0 : 1; k <= steps && k <= r; k++) {
+            if (k > 0) {
+              const j = (Math.round(py) | 0) * w + (Math.round(px) | 0);
+              let nx = tx[j], ny = ty[j];
+              if (nx * dx + ny * dy < 0) { nx = -nx; ny = -ny; }
+              dx = nx; dy = ny;
+              px += dx; py += dy;
+              if (px < 0 || py < 0 || px > w - 1 || py > h - 1) break;
+            }
+            const wt = Math.exp(-(k * k) / sig2);
+            s0 += sample(planes[0], px, py) * wt; s1 += sample(planes[1], px, py) * wt; s2 += sample(planes[2], px, py) * wt;
+            wsum += wt;
+          }
+        }
+        out[0][i] = s0 / wsum; out[1][i] = s1 / wsum; out[2][i] = s2 / wsum;
+      }
+    }
+    return { L: out[0], A: out[1], B: out[2] };
   }
 
   // ---------------------------------------------------------------------------
@@ -684,8 +813,18 @@
           let best = src[i], bc = own;
           for (let j = 0; j < k; j++) if (counts[j] > bc) { bc = counts[j]; best = j; }
           // Change when a clear majority disagrees, or when the pixel is (almost) alone:
-          // 2 or fewer of its own color in 3x3. A real 1-pixel-wide line has 3, so it stays.
-          dst[i] = bc >= 5 || (own <= 2 && bc >= 3) ? best : src[i];
+          // 2 or fewer of its own color in 3x3.
+          let change = bc >= 5 || (own <= 2 && bc >= 3);
+          // ...but never cut a thin line: if the pixel has its own color on two opposite sides
+          // (left+right, up+down or a diagonal pair) it is part of a line (grass blade, whisker)
+          if (change && own >= 3 && x > 0 && y > 0 && x < w - 1 && y < h - 1) {
+            const c = src[i];
+            if ((src[i - 1] === c && src[i + 1] === c) || (src[i - w] === c && src[i + w] === c) ||
+                (src[i - w - 1] === c && src[i + w + 1] === c) || (src[i - w + 1] === c && src[i + w - 1] === c)) {
+              change = false;
+            }
+          }
+          dst[i] = change ? best : src[i];
         }
       }
       const t = src; src = dst; dst = t;
@@ -834,8 +973,8 @@
   }
 
   EVT.color = {
-    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
-    rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, gaussianBlur, gradientMagnitude, percentile,
+    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, flowSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
+    rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, upscaleRGBA, gaussianBlur, gradientMagnitude, percentile,
     labHistogram, kmeans, mergeClusters, deltaE, assignNearest, assignByLightness, majorityFilter,
     labelAreas, labelMeans, lightnessHistogram, multiOtsu,
   };

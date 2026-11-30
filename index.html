@@ -98,7 +98,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.1-step4</span>
+          <span class="mono">v0.4.2-step4</span>
         </div>
       </section>
 
@@ -333,6 +333,18 @@
                 </div>
                 <input id="smoothing_slider" type="range" min="0" max="3" step="0.05" value="0.8" />
                 <div class="hint">Evens out areas (stipple, grain, blotches) but keeps real edges sharp, so colors do not bleed and no rings form along outlines. Detail smaller than this size is removed. 0 = no smoothing at all.</div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="flow">Follow Strokes</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="flow" type="number" min="0" max="5" step="0.1" value="0" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="flow_slider" type="range" min="0" max="5" step="0.1" value="0" />
+                <div class="hint">Smooths only along the direction of the texture, so grass blades, hair or wood grain become long strokes instead of dashes and blobs. Try 1–2 mm. 0 = off. Takes longer.</div>
               </div>
 
               <div class="stack-sm">
