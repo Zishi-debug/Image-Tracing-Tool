@@ -83,6 +83,7 @@
               <canvas id="colorCanvas" width="1" height="1" class="hidden"></canvas>
               <canvas id="vectorCanvas" width="1" height="1" class="hidden"></canvas>
               <canvas id="problemCanvas" width="1" height="1" class="hidden"></canvas>
+              <div id="markerLayer" class="hidden"></div>
             </div>
           </div>
         </div>
@@ -98,7 +99,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.4-step4</span>
+          <span class="mono">v0.4.5-step4</span>
         </div>
       </section>
 
@@ -462,21 +463,18 @@
               </div>
               <div class="hint" id="cleanupHighlightHint">Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand).</div>
 
-              <div class="palette-actions two">
-                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click areas on the image to always keep them">
-                  <i data-icon="lock" class="icon-sm"></i>Keep Area
+              <div class="palette-actions">
+                <button type="button" class="secondary-action-button compact" id="keepAreaButton" title="Click an area to keep it; click its blue dot again to unlock">
+                  <i data-icon="lock" class="icon-sm"></i>Keep
                 </button>
-                <button type="button" class="secondary-action-button compact" id="removeAreaButton" title="Click areas on the image to remove them (they join the color around them)">
-                  <i data-icon="trash" class="icon-sm"></i>Remove Area
-                </button>
-                <button type="button" class="secondary-action-button compact" id="clearKeptButton" title="Forget all kept areas" disabled>
-                  <i data-icon="close" class="icon-sm"></i><span id="clearKeptText">Clear Kept</span>
+                <button type="button" class="secondary-action-button compact" id="removeAreaButton" title="Click an area to remove it (it joins the color around it)">
+                  <i data-icon="trash" class="icon-sm"></i>Remove
                 </button>
                 <button type="button" class="secondary-action-button compact" id="clearRemovedButton" title="Bring back all removed areas" disabled>
-                  <i data-icon="refresh" class="icon-sm"></i><span id="clearRemovedText">Clear Removed</span>
+                  <i data-icon="refresh" class="icon-sm"></i><span id="clearRemovedText">Restore</span>
                 </button>
               </div>
-              <div class="hint">Keep / Remove stay on so you can click several areas; Esc to stop, Ctrl+Z to undo. Removing works even when Clean Up is off. Markers show while the pointer is over this panel.</div>
+              <div class="hint">Keep: click an area (blue dot); click the dot again to unlock. Remove: click an area and it is gone (red dot); works even when Clean Up is off. Esc to stop, Ctrl+Z to undo.</div>
 
               <div class="hint mono" id="cleanupStatus"></div>
             </div>

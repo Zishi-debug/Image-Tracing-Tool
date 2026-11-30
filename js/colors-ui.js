@@ -166,7 +166,8 @@
       const show = !suppressed && !!s.result && !vectorShowing;
       colorCanvas.classList.toggle("hidden", !show);
       colorCanvas.style.opacity = $("colorPreviewOpacity").value;
-      const showProblems = !!s.result && !s.picking && !peeking && (s.cleanup.highlight || (markersVisible() && hasMarkers()));
+      const showProblems = !!s.result && !s.picking && !peeking && s.cleanup.highlight;
+      renderMarkers();
       problemCanvas.classList.toggle("hidden", !showProblems);
     }
 
@@ -196,27 +197,21 @@
         }
         ctx.putImageData(img, 0, 0);
       }
-      // keep / remove markers: only while the Cleanup panel is in use (pointer over it, or a tool is on)
-      if (markersVisible()) {
-        const r = Math.max(4, Math.round(Math.max(res.width, res.height) / 120));
-        const lw = Math.max(1.5, r / 4);
-        s.cleanup.keepPoints.forEach((pt) => {
-          const x = pt.u * res.width, y = pt.v * res.height;
-          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.lineWidth = lw + 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
-          ctx.lineWidth = lw; ctx.strokeStyle = "#0054d7"; ctx.stroke();
-        });
-        s.cleanup.removePoints.forEach((pt) => {
-          const x = pt.u * res.width, y = pt.v * res.height, q = r * 0.7;
-          ctx.beginPath();
-          ctx.moveTo(x - q, y - q); ctx.lineTo(x + q, y + q);
-          ctx.moveTo(x + q, y - q); ctx.lineTo(x - q, y + q);
-          ctx.lineCap = "round";
-          ctx.lineWidth = lw + 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
-          ctx.lineWidth = lw; ctx.strokeStyle = "#e11d48"; ctx.stroke();
-        });
-      }
+      renderMarkers();
       updatePreviewVisibility();
+    }
+
+    // Keep (blue) / Remove (red) dots, shown only while the Cleanup panel is in use (pointer over it,
+    // or a tool is on). They are small DOM dots that keep a fixed size on screen at any zoom.
+    function renderMarkers() {
+      const markerLayer = $("markerLayer");
+      const show = !!s.result && markersVisible() && hasMarkers() && !s.picking && !peeking;
+      markerLayer.classList.toggle("hidden", !show);
+      if (!show) return;
+      const html = [];
+      s.cleanup.removePoints.forEach((pt) => html.push(`<div class="area-dot remove" style="left:${pt.u * 100}%;top:${pt.v * 100}%"></div>`));
+      s.cleanup.keepPoints.forEach((pt) => html.push(`<div class="area-dot keep" style="left:${pt.u * 100}%;top:${pt.v * 100}%"></div>`));
+      markerLayer.innerHTML = html.join("");
     }
 
     function markersVisible() {
@@ -251,12 +246,9 @@
       $("cleanupHighlightHint").textContent = s.cleanup.enabled
         ? "Marks what the cleanup changed (red = too small, orange = too thin, purple = edge smoothed, blue = removed by hand)."
         : "Marks what is too small or too thin to stitch (red = too small, orange = too thin).";
-      const n = s.cleanup.keepPoints.length;
-      $("clearKeptButton").disabled = n === 0;
-      $("clearKeptText").textContent = n ? `Clear Kept (${n})` : "Clear Kept";
       const m = s.cleanup.removePoints.length;
       $("clearRemovedButton").disabled = m === 0;
-      $("clearRemovedText").textContent = m ? `Clear Removed (${m})` : "Clear Removed";
+      $("clearRemovedText").textContent = m ? `Restore (${m})` : "Restore";
       if (st.removedAreas) el.textContent += ` · ${st.removedAreas} removed by hand`;
     }
 
@@ -537,10 +529,25 @@
         if (e.target.closest("button, input")) return;
         const { u, v } = pointerToUV(e);
         if (u < 0 || u > 1 || v < 0 || v > 1) return;
+        if (s.areaTool === "keep") {
+          // clicking an existing blue dot unlocks that area again
+          const rect = getSourceCanvas().getBoundingClientRect();
+          let hit = -1, hd = 9; // pixels on screen
+          s.cleanup.keepPoints.forEach((pt, i) => {
+            const d = Math.hypot(rect.left + pt.u * rect.width - e.clientX, rect.top + pt.v * rect.height - e.clientY);
+            if (d < hd) { hd = d; hit = i; }
+          });
+          if (hit >= 0) {
+            const pt = s.cleanup.keepPoints.splice(hit, 1)[0];
+            s.manualHistory.push({ type: "unkeep", pt, index: hit });
+            scheduleRun(0);
+            return;
+          }
+        }
         const pt = { u: Math.round(u * 1e5) / 1e5, v: Math.round(v * 1e5) / 1e5 };
         if (s.areaTool === "keep") s.cleanup.keepPoints.push(pt);
         else s.cleanup.removePoints.push(pt);
-        s.manualHistory.push(s.areaTool);
+        s.manualHistory.push({ type: s.areaTool, pt });
         scheduleRun(0);
         return; // the tool stays on: click more areas, Esc or the button to stop
       }
@@ -570,8 +577,8 @@
       document.body.classList.toggle("removing", tool === "remove");
       $("keepAreaButton").classList.toggle("active", tool === "keep");
       $("removeAreaButton").classList.toggle("active", tool === "remove");
-      if (tool === "keep") toast("Click areas to keep. Esc to stop, Ctrl+Z to undo.");
-      if (tool === "remove") toast("Click areas to remove (they join the color around them). Esc to stop, Ctrl+Z to undo.");
+      if (tool === "keep") toast("Click an area to keep it; click its blue dot again to unlock. Esc to stop.");
+      if (tool === "remove") toast("Click an area to remove it. Ctrl+Z to undo, Esc to stop.");
       renderProblems();
     }
     $("keepAreaButton").addEventListener("click", () => { if (s.result) setAreaTool("keep"); });
@@ -584,20 +591,16 @@
         const last = s.manualHistory.pop();
         if (!last) return;
         e.preventDefault();
-        if (last === "keep") s.cleanup.keepPoints.pop();
-        else s.cleanup.removePoints.pop();
-        toast(last === "keep" ? "Undid the last kept area." : "Undid the last removed area.");
+        if (last.type === "keep") s.cleanup.keepPoints = s.cleanup.keepPoints.filter((p) => p !== last.pt);
+        else if (last.type === "remove") s.cleanup.removePoints = s.cleanup.removePoints.filter((p) => p !== last.pt);
+        else if (last.type === "unkeep") s.cleanup.keepPoints.splice(Math.min(last.index, s.cleanup.keepPoints.length), 0, last.pt);
+        toast(last.type === "remove" ? "Undo: area brought back." : last.type === "keep" ? "Undo: area no longer kept." : "Undo: area kept again.");
         scheduleRun(0);
       }
     });
-    $("clearKeptButton").addEventListener("click", () => {
-      s.cleanup.keepPoints = [];
-      s.manualHistory = s.manualHistory.filter((t) => t !== "keep");
-      scheduleRun(0);
-    });
     $("clearRemovedButton").addEventListener("click", () => {
       s.cleanup.removePoints = [];
-      s.manualHistory = s.manualHistory.filter((t) => t !== "remove");
+      s.manualHistory = s.manualHistory.filter((h) => h.type !== "remove");
       scheduleRun(0);
     });
     // markers show while the pointer is over the Cleanup panel
@@ -943,6 +946,8 @@
       getResult: () => s.result,
       getLabels: () => s.labels,
       getWorker: () => worker,
+      // dots keep a fixed size on screen: scale them back by the zoom (cheap: one CSS variable)
+      onZoom: (scale) => $("markerLayer").style.setProperty("--inv-zoom", String(1 / Math.max(0.01, scale))),
       refreshVisibility: () => updatePreviewVisibility(),
     };
   }

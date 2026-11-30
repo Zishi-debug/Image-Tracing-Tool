@@ -96,12 +96,16 @@
   // ---------------------------------------------------------------------------
   const viewportEl = $("viewport-container");
   let vector = null; // step 4, created further down (the viewport and colors panel call into it)
+  let colorsApi = null; // set once the colors panel exists
   const viewport = window.EVTViewport.createViewport({
     viewport: viewportEl,
     holder: $("sketch-holder"),
     refHolder: $("reference-image-holder"),
     zoomText: $("zoomLevel"),
-    onChange: (st) => { if (vector) vector.setZoom(st.scale); },
+    onChange: (st) => {
+      if (vector) vector.setZoom(st.scale);
+      if (colorsApi) colorsApi.onZoom(st.scale);
+    },
   });
 
   // Step 2: colors panel + worker
@@ -116,6 +120,8 @@
     onSuppressChange: (on) => vector && vector.setSuppressed(on),
     isVectorShowing: () => !!(vector && vector.isShowing()),
   });
+
+  colorsApi = colors;
 
   // Step 4: vector paths + SVG export
   let displaySize = null; // { wPt, hPt } real size in pt
