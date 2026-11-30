@@ -265,5 +265,4 @@ img, svg, canvas { display: block; }
 .keeping #viewport-container, .keeping #viewport-container:active { cursor: copy; }
 
 /* ---------- Step 4: Vector ---------- */
-#vectorSvg { overflow: visible; pointer-events: none; }
-#vectorSvg.outline { background: #ffffff; }
+#vectorCanvas { pointer-events: none; image-rendering: auto; }

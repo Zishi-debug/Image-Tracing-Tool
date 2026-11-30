@@ -81,7 +81,7 @@
             <div class="layer-stack" id="layerStack">
               <canvas id="sourceCanvas" width="1" height="1"></canvas>
               <canvas id="colorCanvas" width="1" height="1" class="hidden"></canvas>
-              <svg id="vectorSvg" class="hidden" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg>
+              <canvas id="vectorCanvas" width="1" height="1" class="hidden"></canvas>
               <canvas id="problemCanvas" width="1" height="1" class="hidden"></canvas>
             </div>
           </div>
@@ -98,7 +98,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.0-step4</span>
+          <span class="mono">v0.4.1-step4</span>
         </div>
       </section>
 
@@ -482,7 +482,7 @@
             <div class="panel-card stack-lg">
               <div class="row">
                 <label class="toggle-label" for="vectorPreview">Vector Preview</label>
-                <input checked class="checkbox" id="vectorPreview" type="checkbox" />
+                <input class="checkbox" id="vectorPreview" type="checkbox" />
               </div>
               <div class="row">
                 <label class="toggle-label" for="outlineView">Outline View</label>

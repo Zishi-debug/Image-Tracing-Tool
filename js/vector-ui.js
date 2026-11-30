@@ -9,7 +9,7 @@
 
   function create({ getWorker, getSize, getImageName, setBusy, toast }) {
     const s = {
-      preview: true,
+      preview: false, // off by default; paths are built when it is turned on or on Save SVG
       outline: false,
       simplifyMm: 0.4,
       cornerAngleDeg: 60,
@@ -20,7 +20,6 @@
       suppressed: false, // hidden while picking / peeking / color preview off
       hover: -1,
     };
-    const svgEl = $("vectorSvg");
 
     const hex = (rgb) => "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
 
@@ -67,65 +66,103 @@
     }
 
     // -------------------------------------------------------------------------
-    // Preview: one compound path per color (fast to draw). A hairline stroke in the same color hides
-    // the faint anti-aliasing seams browsers show between touching shapes (preview only, not exported).
+    // Preview. The paths are drawn into a canvas (one compound Path2D per color) instead of live SVG:
+    // a big trace has 100,000+ anchors, and the browser would redraw all of them on every frame while
+    // panning. Now panning only moves a finished picture; after zooming stops, the canvas is redrawn
+    // once at the new sharpness. A hairline stroke in the fill color hides the faint anti-aliasing
+    // seams browsers show between touching shapes (preview only, not exported).
     // -------------------------------------------------------------------------
+    const canvas = $("vectorCanvas");
+    let paths = []; // [{ label, color, path: Path2D, area }]
+    let zoom = 1, drawnScale = 0, redrawTimer = null;
+    const MAX_PIXELS = 24e6, MAX_SIDE = 8192;
+
     function render() {
+      paths = [];
       const res = s.result;
-      while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
-      if (!res) { updateVisibility(); return; }
-      svgEl.setAttribute("viewBox", `0 0 ${res.width} ${res.height}`);
-      const byLabel = new Map();
-      for (const r of res.regions) {
-        if (!byLabel.has(r.label)) byLabel.set(r.label, []);
-        byLabel.get(r.label).push(r.d);
-      }
-      const frag = document.createDocumentFragment();
-      // larger colors first (underneath)
-      const order = [...byLabel.keys()].sort((a, b) => totalArea(b) - totalArea(a));
-      function totalArea(label) {
-        return res.regions.reduce((t, r) => t + (r.label === label ? r.area : 0), 0);
-      }
-      for (const label of order) {
-        const p = document.createElementNS(NS, "path");
-        const color = hex(res.palette[label]);
-        p.setAttribute("d", byLabel.get(label).join(""));
-        p.setAttribute("fill-rule", "evenodd");
-        p.dataset.label = label;
-        // stroke widths follow the zoom (--px = one screen pixel in pt, set by setZoom)
-        if (s.outline) {
-          p.setAttribute("fill", "none");
-          p.setAttribute("stroke", "#0f172a");
-          p.style.strokeWidth = "calc(var(--px, 1) * 0.9)";
-        } else {
-          p.setAttribute("fill", color);
-          p.setAttribute("stroke", color);
-          p.style.strokeWidth = "calc(var(--px, 1) * 0.6)";
-          p.setAttribute("stroke-linejoin", "round");
+      if (res) {
+        const byLabel = new Map();
+        for (const r of res.regions) {
+          if (!byLabel.has(r.label)) byLabel.set(r.label, { d: [], area: 0 });
+          const g = byLabel.get(r.label);
+          g.d.push(r.d);
+          g.area += r.area;
         }
-        frag.appendChild(p);
+        // larger colors first (underneath)
+        paths = [...byLabel.entries()]
+          .sort((a, b) => b[1].area - a[1].area)
+          .map(([label, g]) => ({ label, color: hex(res.palette[label]), path: new Path2D(g.d.join("")) }));
       }
-      svgEl.appendChild(frag);
-      applyHover();
+      drawnScale = 0;
+      draw();
       updateVisibility();
     }
 
+    function targetScale() {
+      // canvas pixels per pt: zoom x device pixels, capped so very large zooms stay within memory
+      const res = s.result;
+      if (!res) return 1;
+      const dpr = window.devicePixelRatio || 1;
+      let k = Math.max(0.25, zoom * dpr);
+      k = Math.min(k, MAX_SIDE / res.width, MAX_SIDE / res.height, Math.sqrt(MAX_PIXELS / (res.width * res.height)));
+      return k;
+    }
+
+    function draw() {
+      const res = s.result;
+      if (!res) {
+        canvas.width = canvas.height = 1;
+        return;
+      }
+      const k = targetScale();
+      const cw = Math.max(1, Math.round(res.width * k)), ch = Math.max(1, Math.round(res.height * k));
+      if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.setTransform(cw / res.width, 0, 0, ch / res.height, 0, 0);
+      const px = 1 / k; // one canvas pixel, in pt
+      if (s.outline) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, res.width, res.height);
+        ctx.lineJoin = "round";
+        ctx.lineWidth = px;
+        for (const p of paths) {
+          ctx.globalAlpha = s.hover >= 0 && p.label !== s.hover ? 0.15 : 1;
+          ctx.strokeStyle = "#0f172a";
+          ctx.stroke(p.path);
+        }
+      } else {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = px * 0.8;
+        for (const p of paths) {
+          ctx.globalAlpha = s.hover >= 0 && p.label !== s.hover ? 0.12 : 1;
+          ctx.fillStyle = p.color;
+          ctx.strokeStyle = p.color;
+          ctx.fill(p.path, "evenodd");
+          ctx.stroke(p.path);
+        }
+      }
+      ctx.globalAlpha = 1;
+      drawnScale = k;
+    }
+
     function applyHover() {
-      svgEl.querySelectorAll("path").forEach((p) => {
-        p.style.opacity = s.hover >= 0 && Number(p.dataset.label) !== s.hover ? (s.outline ? 0.15 : 0.12) : "";
-      });
+      draw();
     }
 
     function updateVisibility() {
       const show = isShowing() && !s.suppressed;
-      svgEl.classList.toggle("hidden", !show);
-      svgEl.classList.toggle("outline", s.outline);
+      canvas.classList.toggle("hidden", !show);
       notifyPreview();
     }
 
     function renderStats() {
       const res = s.result;
-      if (!res) { $("vectorStatus").textContent = ""; return; }
+      if (!res) {
+        $("vectorStatus").textContent = s.preview ? "" : "Paths are built when Vector Preview is on or when you save the SVG.";
+        return;
+      }
       $("vectorStatus").textContent =
         `${res.stats.paths.toLocaleString()} paths · ${res.stats.anchors.toLocaleString()} anchors · ${(res.time / 1000).toFixed(2)} s`;
     }
@@ -183,6 +220,7 @@
       toast(`Saved ${a.download} (${res.stats.paths.toLocaleString()} paths).`);
     }
     $("saveSvgButton").addEventListener("click", saveSvg);
+    renderStats();
 
     // -------------------------------------------------------------------------
     // Controls
@@ -239,6 +277,7 @@
       // a new color map is ready
       onColorsResult() {
         s.stale = true;
+        $("saveSvgButton").disabled = false;
         updateVisibility();
         if (s.preview) schedule(0);
       },
@@ -249,9 +288,13 @@
         renderStats();
         $("saveSvgButton").disabled = true;
       },
+      // Save SVG is available as soon as there is a color map (paths are built on demand)
+      onColorsReady() {
+        $("saveSvgButton").disabled = false;
+      },
       setDisplaySize(wPt, hPt) {
-        svgEl.style.width = `${wPt}px`;
-        svgEl.style.height = `${hPt}px`;
+        canvas.style.width = `${wPt}px`;
+        canvas.style.height = `${hPt}px`;
         // a different real size changes the output: rebuild
         if (s.result && (Math.abs(s.result.width - wPt) > 0.01 || Math.abs(s.result.height - hPt) > 0.01)) {
           s.stale = true;
@@ -263,8 +306,17 @@
         s.suppressed = !!on;
         updateVisibility();
       },
+      // called on every frame while panning/zooming: only remember the zoom, and redraw once it has
+      // settled and the sharpness needed is noticeably different
       setZoom(scale) {
-        svgEl.style.setProperty("--px", String(1 / Math.max(0.01, scale)));
+        if (scale === zoom) return;
+        zoom = scale;
+        clearTimeout(redrawTimer);
+        redrawTimer = setTimeout(() => {
+          if (!s.result || !drawnScale) return;
+          const k = targetScale();
+          if (Math.abs(k - drawnScale) / drawnScale > 0.2) draw();
+        }, 150);
       },
       highlight(label) {
         s.hover = label;
@@ -277,7 +329,7 @@
       },
       applySettings(v) {
         if (!v) return;
-        s.preview = v.preview !== false;
+        s.preview = v.preview === true;
         s.outline = !!v.outline;
         s.simplifyMm = Number.isFinite(Number(v.simplifyMm)) ? Number(v.simplifyMm) : 0.4;
         s.cornerAngleDeg = Number.isFinite(Number(v.cornerAngleDeg)) ? Number(v.cornerAngleDeg) : 60;
