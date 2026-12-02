@@ -925,6 +925,62 @@
     return deltaE(c, p) < Math.max(6, relTol * Math.sqrt(len2));
   }
 
+  // Transition pixels: anti-aliased edge pixels whose color lies BETWEEN the colors on their two
+  // sides (orange | dark red | black). They are not real colors of the design, so they are left out
+  // of the palette and take the label of the nearer side. A thin line is darker or lighter than
+  // BOTH sides (not between them), so lines are never treated as transitions.
+  // grad/calm: sides must have a gradient below `calm` (ΔE per pixel).
+  // Returns Int32Array: index of the side pixel to copy the label from, or -1.
+  function edgeTransitions(L, A, B, w, h, maxD, minContrast, grad, calm) {
+    const n = w * h, side = new Int32Array(n).fill(-1);
+    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    const min2 = minContrast * minContrast;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const cl = L[i], ca = A[i], cb = B[i];
+        let best = -1, bestLen = 0;
+        for (const [dx, dy] of dirs) {
+          for (let d = 1; d <= maxD; d++) {
+            const x0 = x - dx * d, y0 = y - dy * d, x1 = x + dx * d, y1 = y + dy * d;
+            if (x0 < 0 || x1 < 0 || x0 >= w || x1 >= w || y0 < 0 || y1 < 0 || y0 >= h || y1 >= h) break;
+            const i0 = y0 * w + x0, i1 = y1 * w + x1;
+            // both sides must be calm (flat color areas, as in illustrations); in photos the
+            // in-between colors are usually real (soft focus, texture), so they are kept
+            if (grad && (grad[i0] > calm || grad[i1] > calm)) continue;
+            const abL = L[i1] - L[i0], abA = A[i1] - A[i0], abB = B[i1] - B[i0];
+            const len2 = abL * abL + abA * abA + abB * abB;
+            if (len2 < min2 || len2 <= bestLen) continue;
+            const t = ((cl - L[i0]) * abL + (ca - A[i0]) * abA + (cb - B[i0]) * abB) / len2;
+            if (t < 0.08 || t > 0.92) continue;
+            const pl = L[i0] + t * abL - cl, pa = A[i0] + t * abA - ca, pb = B[i0] + t * abB - cb;
+            const off = Math.sqrt(pl * pl + pa * pa + pb * pb), len = Math.sqrt(len2);
+            let ok = off < Math.max(5, 0.18 * len);
+            if (!ok && off < 0.5 * len) {
+              // sRGB anti-aliasing mixes in linear light: curved path in Lab
+              ok = isOpticalBlend([cl, ca, cb], [L[i0], A[i0], B[i0]], [L[i1], A[i1], B[i1]], 0.2);
+            }
+            if (ok) { best = t < 0.5 ? i0 : i1; bestLen = len2; }
+          }
+        }
+        side[i] = best;
+      }
+    }
+    return side;
+  }
+
+  // Give transition pixels the label of their nearer side (following up to 4 hops)
+  function relabelTransitions(labels, side) {
+    const out = Uint8Array.from(labels);
+    for (let i = 0; i < out.length; i++) {
+      let j = side[i];
+      if (j < 0) continue;
+      for (let hop = 0; hop < 4 && side[j] >= 0 && side[j] !== i; hop++) j = side[j];
+      out[i] = labels[j];
+    }
+    return out;
+  }
+
   // Optical blend: dots or fibres of two colors seen together mix in LINEAR light, not along a
   // straight line in Lab. Is c (Lab) close to some mix of a and b (Lab) in linear light?
   // Measured on the samples: real fades are 9-13 % of the a-b distance off the mix line, a saturated
@@ -973,7 +1029,7 @@
   }
 
   EVT.color = {
-    estimateSmoothingPx, isBlendOf, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, flowSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
+    estimateSmoothingPx, isBlendOf, edgeTransitions, relabelTransitions, findHaloColors, refineEdgeLabels, edgeAwareSmooth, rollingGuidanceSmooth, flowSmooth, removeEdgeRings, dissolveBlendBands, isOpticalBlend,
     rgbToLab, labToRgb, rgbaToLabPlanes, resizeRGBA, upscaleRGBA, gaussianBlur, gradientMagnitude, percentile,
     labHistogram, kmeans, mergeClusters, deltaE, assignNearest, assignByLightness, majorityFilter,
     labelAreas, labelMeans, lightnessHistogram, multiOtsu,
