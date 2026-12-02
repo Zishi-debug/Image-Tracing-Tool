@@ -9,7 +9,7 @@
 //   mm  – what designers and production think in.
 
 (function () {
-  const VERSION = "0.4.0";
+  const VERSION = "0.5.0";
   const MM_PER_INCH = 25.4;
   const PT_PER_INCH = 72;
   const DEFAULT_PPI = 72;

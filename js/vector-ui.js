@@ -1,5 +1,7 @@
 // vector-ui.js
 // Step 4: Vector panel, vector preview and SVG export.
+// Step 5: Lines panel (thin, long shapes become stroked open paths; detected in the worker,
+// js/pipeline/lines.js).
 // The paths are computed in the worker (js/pipeline/vectorize.js) from the final color map.
 
 (function () {
@@ -19,12 +21,17 @@
       optionsChanged: false, // Simplify / corners / curves changed since the last vectorize
       suppressed: false, // hidden while picking / peeking / color preview off
       hover: -1,
+      lines: { enabled: false, maxWidthMm: 1, minLengthMm: 2, joinGapMm: 1.5, highlight: false },
     };
 
     const hex = (rgb) => "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
 
     function options() {
-      return { simplifyMm: s.simplifyMm, cornerAngleDeg: s.cornerAngleDeg, smooth: s.smooth };
+      const l = s.lines;
+      return {
+        simplifyMm: s.simplifyMm, cornerAngleDeg: s.cornerAngleDeg, smooth: s.smooth,
+        lines: { enabled: l.enabled, maxWidthMm: l.maxWidthMm, minLengthMm: l.minLengthMm, joinGapMm: l.joinGapMm },
+      };
     }
 
     // -------------------------------------------------------------------------
@@ -74,6 +81,7 @@
     // -------------------------------------------------------------------------
     const canvas = $("vectorCanvas");
     let paths = []; // [{ label, color, path: Path2D, area }]
+    let linePaths = []; // [{ label, color, path: Path2D, width }]
     let zoom = 1, drawnScale = 0, redrawTimer = null;
     const MAX_PIXELS = 24e6, MAX_SIDE = 8192;
 
@@ -93,6 +101,7 @@
           .sort((a, b) => b[1].area - a[1].area)
           .map(([label, g]) => ({ label, color: hex(res.palette[label]), path: new Path2D(g.d.join("")) }));
       }
+      linePaths = res && res.lines ? res.lines.map((l) => ({ label: l.label, color: hex(res.palette[l.label]), path: new Path2D(l.d), width: l.width })) : [];
       drawnScale = 0;
       draw();
       updateVisibility();
@@ -143,6 +152,21 @@
           ctx.stroke(p.path);
         }
       }
+      // lines on top of the areas, with their own width and round ends
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const l of linePaths) {
+        ctx.globalAlpha = s.hover >= 0 && l.label !== s.hover ? 0.12 : 1;
+        if (s.outline) {
+          ctx.strokeStyle = "#0054d7";
+          ctx.lineWidth = 1.5 * px;
+        } else {
+          ctx.strokeStyle = s.lines.highlight ? "#ff00ff" : l.color;
+          ctx.lineWidth = Math.max(l.width, px);
+        }
+        ctx.stroke(l.path);
+      }
+      ctx.lineCap = "butt";
       ctx.globalAlpha = 1;
       drawnScale = k;
     }
@@ -161,10 +185,17 @@
       const res = s.result;
       if (!res) {
         $("vectorStatus").textContent = s.preview ? "" : "Paths are built when Vector Preview is on or when you save the SVG.";
+        $("lineStatus").textContent = s.lines.enabled ? "Lines are shown in the Vector Preview." : "";
         return;
       }
       $("vectorStatus").textContent =
         `${res.stats.paths.toLocaleString()} paths · ${res.stats.anchors.toLocaleString()} anchors · ${(res.time / 1000).toFixed(2)} s`;
+      if (s.lines.enabled && res.lines) {
+        const totalMm = res.lines.reduce((t, l) => t + l.length, 0) * MM_PER_PT;
+        $("lineStatus").textContent = `${res.lines.length.toLocaleString()} lines · ${Math.round(totalMm).toLocaleString()} mm in total`;
+      } else {
+        $("lineStatus").textContent = "";
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -187,6 +218,8 @@
       lines.push(`<!-- Created with EVT (Embroidery Vector Tool) v${(window.EVT && window.EVT.version) || ""}. Size ${fmt(wMm)} x ${fmt(hMm)} mm, ${res.stats.paths} paths, ${res.stats.anchors} anchors. -->`);
       lines.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(wMm)}mm" height="${fmt(hMm)}mm" viewBox="0 0 ${fmt(res.width)} ${fmt(res.height)}">`);
       lines.push(`<title>${escapeXml(getImageName() || "EVT")}</title>`);
+      const hasLines = res.lines && res.lines.length;
+      if (hasLines) lines.push('<g id="Areas">');
       order.forEach(([label, g], i) => {
         const color = hex(res.palette[label]);
         const id = `Color_${String(i + 1).padStart(2, "0")}_${color.slice(1)}`;
@@ -194,6 +227,23 @@
         for (const d of g.paths) lines.push(`<path d="${d}"/>`);
         lines.push("</g>");
       });
+      if (hasLines) {
+        lines.push("</g>");
+        // Lines: open paths with a stroke (no fill), one group per color, on top of the areas
+        const byColor = new Map();
+        for (const l of res.lines) {
+          if (!byColor.has(l.label)) byColor.set(l.label, []);
+          byColor.get(l.label).push(l);
+        }
+        lines.push('<g id="Lines" fill="none" stroke-linecap="round" stroke-linejoin="round">');
+        [...byColor.entries()].forEach(([label, list], i) => {
+          const color = hex(res.palette[label]);
+          lines.push(`<g id="Line_${String(i + 1).padStart(2, "0")}_${color.slice(1)}" stroke="${color}">`);
+          for (const l of list) lines.push(`<path stroke-width="${fmt(l.width)}" d="${l.d}"/>`);
+          lines.push("</g>");
+        });
+        lines.push("</g>");
+      }
       lines.push("</svg>");
       return lines.join("\n");
     }
@@ -217,7 +267,8 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(`Saved ${a.download} (${res.stats.paths.toLocaleString()} paths).`);
+      const nl = res.lines ? res.lines.length : 0;
+      toast(`Saved ${a.download} (${res.stats.paths.toLocaleString()} paths${nl ? `, ${nl.toLocaleString()} lines` : ""}).`);
     }
     $("saveSvgButton").addEventListener("click", saveSvg);
     renderStats();
@@ -247,6 +298,43 @@
       s.optionsChanged = true;
       if (s.preview) schedule(0);
     });
+    // Lines
+    const lineChanged = () => {
+      s.optionsChanged = true;
+      if (s.preview) schedule();
+      renderStats();
+    };
+    $("linesEnabled").addEventListener("change", (e) => {
+      s.lines.enabled = e.target.checked;
+      // lines are only visible as vectors: switch the Vector Preview on
+      if (s.lines.enabled && !s.preview) {
+        s.preview = true;
+        $("vectorPreview").checked = true;
+        updateVisibility();
+      }
+      lineChanged();
+      if (s.preview) schedule(0);
+    });
+    pair("lineMaxWidth", "lineMaxWidth_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.lines.maxWidthMm = Math.max(0.05, v);
+      if (s.lines.enabled) lineChanged();
+    });
+    pair("lineMinLength", "lineMinLength_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.lines.minLengthMm = Math.max(0, v);
+      if (s.lines.enabled) lineChanged();
+    });
+    pair("lineJoinGap", "lineJoinGap_slider", (v) => {
+      if (!Number.isFinite(v)) return;
+      s.lines.joinGapMm = Math.max(0, v);
+      if (s.lines.enabled) lineChanged();
+    });
+    $("lineHighlight").addEventListener("change", (e) => {
+      s.lines.highlight = e.target.checked;
+      draw();
+    });
+
     $("vectorPreview").addEventListener("change", (e) => {
       s.preview = e.target.checked;
       if (s.preview && (s.stale || s.optionsChanged)) schedule(0);
@@ -347,7 +435,7 @@
       isShowing,
       onPreviewChange(fn) { previewListener = fn; },
       collectSettings() {
-        return { preview: s.preview, outline: s.outline, simplifyMm: s.simplifyMm, cornerAngleDeg: s.cornerAngleDeg, smooth: s.smooth };
+        return { preview: s.preview, outline: s.outline, simplifyMm: s.simplifyMm, cornerAngleDeg: s.cornerAngleDeg, smooth: s.smooth, lines: { ...s.lines } };
       },
       applySettings(v) {
         if (!v) return;
@@ -361,6 +449,20 @@
         $("simplify").value = $("simplify_slider").value = s.simplifyMm;
         $("cornerAngle").value = $("cornerAngle_slider").value = s.cornerAngleDeg;
         $("smoothCurves").checked = s.smooth;
+        const l = v.lines || {};
+        const num = (x, d) => (Number.isFinite(Number(x)) ? Number(x) : d);
+        s.lines = {
+          enabled: l.enabled === true,
+          maxWidthMm: num(l.maxWidthMm, 1),
+          minLengthMm: num(l.minLengthMm, 2),
+          joinGapMm: num(l.joinGapMm, 1.5),
+          highlight: l.highlight === true,
+        };
+        $("linesEnabled").checked = s.lines.enabled;
+        $("lineMaxWidth").value = $("lineMaxWidth_slider").value = s.lines.maxWidthMm;
+        $("lineMinLength").value = $("lineMinLength_slider").value = s.lines.minLengthMm;
+        $("lineJoinGap").value = $("lineJoinGap_slider").value = s.lines.joinGapMm;
+        $("lineHighlight").checked = s.lines.highlight;
         s.stale = true;
         updateVisibility();
         notifyPreview();
