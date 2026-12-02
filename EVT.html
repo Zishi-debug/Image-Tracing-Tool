@@ -1359,7 +1359,7 @@ img, svg, canvas { display: block; }
                     <span class="unit">mm</span>
                   </div>
                 </div>
-                <input id="smoothing_slider" type="range" min="0" max="3" step="0.05" value="0.8" />
+                <input id="smoothing_slider" type="range" min="0" max="3" step="0.05" value="0.1" />
                 <div class="hint">Evens out areas (stipple, grain, blotches) but keeps real edges sharp, so colors do not bleed and no rings form along outlines. Detail smaller than this size is removed. 0 = no smoothing at all.</div>
               </div>
 
@@ -4873,7 +4873,7 @@ img, svg, canvas { display: block; }
       colorCount: "auto",
       similarity: 12,
       smoothingAuto: true,
-      smoothingMm: 0.8,
+      smoothingMm: 0.1,
       edgeSensitivity: 20,
       flowMm: 0,
       cleanEdges: "auto", // "auto" | "on" | "off"
@@ -5669,7 +5669,7 @@ img, svg, canvas { display: block; }
       $("similarity").disabled = $("similarity_slider").disabled = s.colorCount !== "auto";
       s.smoothingAuto = c.smoothingAuto !== false;
       $("smoothingAuto").checked = s.smoothingAuto;
-      s.smoothingMm = Number(c.smoothingMm) || 0.8;
+      s.smoothingMm = Number.isFinite(Number(c.smoothingMm)) ? Number(c.smoothingMm) : 0.1;
       setSmoothingInputs(s.smoothingMm);
       s.edgeSensitivity = Number(c.edgeSensitivity) || 20;
       $("edgeSensitivity").value = $("edgeSensitivity_slider").value = s.edgeSensitivity;

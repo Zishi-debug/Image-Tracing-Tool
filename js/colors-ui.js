@@ -16,7 +16,7 @@
       colorCount: "auto",
       similarity: 12,
       smoothingAuto: true,
-      smoothingMm: 0.8,
+      smoothingMm: 0.1,
       edgeSensitivity: 20,
       flowMm: 0,
       cleanEdges: "auto", // "auto" | "on" | "off"
@@ -812,7 +812,7 @@
       $("similarity").disabled = $("similarity_slider").disabled = s.colorCount !== "auto";
       s.smoothingAuto = c.smoothingAuto !== false;
       $("smoothingAuto").checked = s.smoothingAuto;
-      s.smoothingMm = Number(c.smoothingMm) || 0.8;
+      s.smoothingMm = Number.isFinite(Number(c.smoothingMm)) ? Number(c.smoothingMm) : 0.1;
       setSmoothingInputs(s.smoothingMm);
       s.edgeSensitivity = Number(c.edgeSensitivity) || 20;
       $("edgeSensitivity").value = $("edgeSensitivity_slider").value = s.edgeSensitivity;
