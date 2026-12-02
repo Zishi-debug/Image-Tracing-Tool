@@ -93,7 +93,7 @@
       const flat = new Uint8Array(w * h);
       for (let i = 0; i < flat.length; i++) flat[i] = grad[i] <= limit ? 1 : 0;
       cache.smoothed = {
-        key, L, A, B, flat, grad, flatLimit: limit,
+        key, L, A, B, flat, grad, flatLimit: limit, width: w, height: h,
         blurPx: Math.max(t, smoothingMm * working.pxPerMm),
         labHist: {},
         lHistFlat: C.lightnessHistogram(L, A, B, flat, 100),
@@ -101,6 +101,15 @@
       };
       delete cache.palette;
       return cache.smoothed;
+    }
+
+    // Anti-aliased edge pixels (in-between colors), cached with the smoothed image
+    function getTransitions(smoothed) {
+      if (!smoothed.transitions) {
+        const maxD = Math.max(2, Math.min(5, Math.ceil(smoothed.blurPx) + 2));
+        smoothed.transitions = C.edgeTransitions(smoothed.L, smoothed.A, smoothed.B, smoothed.width, smoothed.height, maxD, 20, null, 0);
+      }
+      return smoothed.transitions;
     }
 
     // Stage 3 (Colors): automatic palette from the histogram
@@ -111,9 +120,17 @@
       if (cache.palette && cache.palette.key === key) return cache.palette.items;
       // Clean Edges: colors come from calm areas only. Off: from every pixel (keeps the colors of
       // fine strokes such as grass blades and highlights).
-      const histKey = clean ? "flat" : "all";
+      // Off: from every pixel except anti-aliased edge pixels (keeps fine strokes, drops the
+      // in-between colors that would otherwise become rings around shapes).
+      const histKey = clean ? "flat" : "core";
       if (!smoothed.labHist[histKey]) {
-        smoothed.labHist[histKey] = C.labHistogram(smoothed.L, smoothed.A, smoothed.B, clean ? smoothed.flat : null);
+        let mask = smoothed.flat;
+        if (!clean) {
+          const side = getTransitions(smoothed);
+          mask = new Uint8Array(side.length);
+          for (let i = 0; i < mask.length; i++) mask[i] = side[i] < 0 ? 1 : 0;
+        }
+        smoothed.labHist[histKey] = C.labHistogram(smoothed.L, smoothed.A, smoothed.B, mask);
       }
       const { points, weights } = smoothed.labHist[histKey];
       const auto = params.colorCount === "auto";
@@ -156,6 +173,8 @@
           if (clean) {
             lab = C.removeEdgeRings(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, smoothed.grad, smoothed.flatLimit, ringWalk);
             lab = C.refineEdgeLabels(lab, smoothed.L, smoothed.A, smoothed.B, w, h, pal, 5);
+          } else {
+            lab = C.relabelTransitions(lab, getTransitions(smoothed));
           }
           lab = C.majorityFilter(lab, w, h, pal.length, 2);
           if (!clean) return lab;
