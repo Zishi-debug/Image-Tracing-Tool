@@ -369,5 +369,5 @@
     return d;
   }
 
-  EVT.vectorize = { vectorize, pathData, dpOpen, dpClosed };
+  EVT.vectorize = { vectorize, pathData, dpOpen, dpClosed, makeAnchors };
 });

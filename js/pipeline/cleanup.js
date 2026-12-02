@@ -125,13 +125,13 @@
   function reassignThin(labels, thin, w, h, k) {
     const out = Uint8Array.from(labels);
     const pending = Uint8Array.from(thin);
+    let list = [];
+    for (let i = 0; i < pending.length; i++) if (pending[i]) list.push(i);
     const counts = new Int32Array(k);
-    let changed = true, guard = 0;
-    while (changed && guard++ < 200) {
-      changed = false;
-      const updates = [];
-      for (let i = 0; i < pending.length; i++) {
-        if (!pending[i]) continue;
+    let guard = 0;
+    while (list.length && guard++ < 200) {
+      const updates = [], rest = [];
+      for (const i of list) {
         const x = i % w, own = labels[i];
         counts.fill(0);
         let any = false;
@@ -144,16 +144,17 @@
         if (x < w - 1) look(i + 1);
         if (i >= w) look(i - w);
         if (i < pending.length - w) look(i + w);
-        if (!any) continue;
+        if (!any) { rest.push(i); continue; }
         let best = -1, bc = 0;
         for (let j = 0; j < k; j++) if (counts[j] > bc) { bc = counts[j]; best = j; }
         updates.push(i, best);
       }
+      if (!updates.length) break;
       for (let u = 0; u < updates.length; u += 2) {
         out[updates[u]] = updates[u + 1];
         pending[updates[u]] = 0;
-        changed = true;
       }
+      list = rest;
     }
     return out; // pixels still pending keep their own color
   }

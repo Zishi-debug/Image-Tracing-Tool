@@ -99,7 +99,7 @@
             <span class="mono" id="statusSize">No image loaded</span>
             <span class="mono" id="statusPxPerMm"></span>
           </div>
-          <span class="mono">v0.4.7-step4</span>
+          <span class="mono">v0.5.0-step5</span>
         </div>
       </section>
 
@@ -520,13 +520,71 @@
             </div>
           </section>
 
-          <section class="upcoming">
+          <section>
             <div class="section-heading">
               <i data-icon="line" class="text-primary"></i>
               <span class="section-label">Lines</span>
-              <span class="step-tag">Step 5</span>
+              <span class="dot-radius-help" aria-label="Lines help">
+                <i data-icon="help"></i>
+                <span class="dot-radius-help-tooltip">
+                  Thin, long shapes become real lines (open paths with a stroke) instead of narrow closed shapes:
+                  a run stitch or a narrow satin column in embroidery, a stroked path in Illustrator.
+                  The areas close up underneath each line.<br><br>
+                  <b>Max Line Width</b>: shapes narrower than this can become lines.<br>
+                  <b>Min Length</b>: shorter pieces stay areas.<br>
+                  <b>Join Gaps</b>: pieces of a broken line (dashes in a low-resolution image) are joined across gaps
+                  up to this size when they point at each other.<br><br>
+                  Narrow but short shapes (sharp petal tips, dots) and bands between two colors (edge rings) stay areas.
+                  Lines are shown in the Vector Preview and saved in their own layer "Lines".
+                </span>
+              </span>
             </div>
-            <div class="panel-card"><p class="hint">Thin shapes become real lines: run stitch or satin column.</p></div>
+            <div class="panel-card stack-lg">
+              <div class="row">
+                <label class="toggle-label" for="linesEnabled">Detect Lines</label>
+                <input class="checkbox" id="linesEnabled" type="checkbox" />
+              </div>
+              <div class="stack-lg" id="lineControls">
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="lineMaxWidth">Max Line Width</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="lineMaxWidth" type="number" min="0.2" max="3" step="0.05" value="1" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="lineMaxWidth_slider" type="range" min="0.2" max="3" step="0.05" value="1" />
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="lineMinLength">Min Length</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="lineMinLength" type="number" min="0.5" max="20" step="0.5" value="2" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="lineMinLength_slider" type="range" min="0.5" max="20" step="0.5" value="2" />
+              </div>
+
+              <div class="stack-sm">
+                <div class="row">
+                  <label class="small-section-label" for="lineJoinGap">Join Gaps</label>
+                  <div class="row-inline">
+                    <input class="standardized-input" id="lineJoinGap" type="number" min="0" max="5" step="0.1" value="1.5" />
+                    <span class="unit">mm</span>
+                  </div>
+                </div>
+                <input id="lineJoinGap_slider" type="range" min="0" max="5" step="0.1" value="1.5" />
+              </div>
+
+              <div class="row">
+                <label class="toggle-label" for="lineHighlight">Highlight Lines</label>
+                <input class="checkbox" id="lineHighlight" type="checkbox" />
+              </div>
+              </div>
+              <div class="hint mono" id="lineStatus"></div>
+            </div>
           </section>
           <section class="upcoming">
             <div class="section-heading">
@@ -563,6 +621,7 @@
   <script src="js/pipeline/color.js"></script>
   <script src="js/pipeline/cleanup.js"></script>
   <script src="js/pipeline/vectorize.js"></script>
+  <script src="js/pipeline/lines.js"></script>
   <script src="js/worker.js"></script>
   <script src="js/colors-ui.js"></script>
   <script src="js/vector-ui.js"></script>
