@@ -209,11 +209,40 @@
       }
       const t25 = now();
 
-      // Stage 4: cleanup (small and thin areas)
-      const cleanupParams = p.cleanup || { enabled: false };
-      const cleaned = CL.cleanup(stage3.labels, w, h, working.pxPerMm, stage3.paletteLab, cleanupParams);
-      // never hand the cached array to the main thread (transferring it would empty the cache)
-      const labels = cleaned.labels === stage3.labels ? Uint8Array.from(cleaned.labels) : cleaned.labels;
+      // Stage 4: cleanup.
+      //   a) automatic cleanup (small / thin areas, smooth edges): cached, so it only runs again when
+      //      its own settings or the colors change
+      //   b) Keep and Remove clicks are applied on top as quick patches (no full cleanup per click)
+      const cp = p.cleanup || { enabled: false };
+      const autoParams = { enabled: !!cp.enabled, minAreaMm2: cp.minAreaMm2, minWidthMm: cp.minWidthMm, smoothEdgesMm: cp.smoothEdgesMm };
+      const autoKey = colorKey + "|" + JSON.stringify(autoParams);
+      if (!cache.cleanAuto || cache.cleanAuto.key !== autoKey) {
+        const r = CL.cleanup(stage3.labels, w, h, working.pxPerMm, stage3.paletteLab, { ...autoParams, keepPoints: [], removePoints: [] });
+        cache.cleanAuto = { key: autoKey, ...r };
+      }
+      const auto = cache.cleanAuto;
+      const problems = Uint8Array.from(auto.problems);
+      let out = autoParams.enabled ? CL.applyKeep(stage3.labels, auto.labels, w, h, cp.keepPoints, problems) : auto.labels;
+      let removedAreas = 0;
+      if (cp.removePoints && cp.removePoints.length) {
+        const rem = CL.removeAreasAt(out, w, h, stage3.paletteLab.length, cp.removePoints, problems);
+        out = rem.labels;
+        removedAreas = rem.removed;
+      }
+      const stats = { ...auto.stats, removedAreas };
+      if (out !== stage3.labels) {
+        // area count and changed pixels after the manual edits
+        const after = CL.connectedRegions(out, w, h);
+        let changed = 0, smallest = Infinity;
+        for (let i = 0; i < out.length; i++) if (out[i] !== stage3.labels[i]) changed++;
+        for (const a of after.areas) smallest = Math.min(smallest, a);
+        stats.regionsAfter = after.count;
+        stats.changedPixels = changed;
+        stats.smallestAreaMm2 = smallest / (working.pxPerMm * working.pxPerMm);
+      }
+      const cleaned = { labels: out, problems, stats };
+      // never hand a cached array to the main thread (transferring it would empty the cache)
+      const labels = out === stage3.labels || out === auto.labels ? Uint8Array.from(out) : out;
       const paletteLab = stage3.paletteLab, lockedFlags = stage3.lockedFlags;
       const t3 = now();
 

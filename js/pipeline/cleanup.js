@@ -257,19 +257,40 @@
     if (!(sigmaPx >= 0.5)) return labels;
     const blur = EVT.color.gaussianBlur;
     const n = w * h;
+    // The blurred masks are very smooth, so they can be computed at a lower resolution and read back
+    // with bilinear interpolation: same result, 4-16x less work for larger values.
+    const f = sigmaPx >= 6 ? 4 : sigmaPx >= 2 ? 2 : 1;
+    const lw = Math.ceil(w / f), lh = Math.ceil(h / f);
     const best = new Float32Array(n).fill(-1);
     const out = new Uint8Array(n);
-    const mask = new Float32Array(n);
     const present = new Uint8Array(k);
     for (let i = 0; i < n; i++) present[labels[i]] = 1;
+    const mask = new Float32Array(lw * lh);
+    const inv = 1 / (f * f);
     for (let j = 0; j < k; j++) {
       if (!present[j]) continue;
-      for (let i = 0; i < n; i++) mask[i] = labels[i] === j ? 1 : 0;
-      const m = blur(mask, w, h, sigmaPx);
-      for (let i = 0; i < n; i++) {
-        // tiny bias towards the current color so flat ties do not flip
-        const v = m[i] + (labels[i] === j ? 1e-4 : 0);
-        if (v > best[i]) { best[i] = v; out[i] = j; }
+      // share of label j in each f x f block
+      mask.fill(0);
+      for (let y = 0; y < h; y++) {
+        const ly = ((y / f) | 0) * lw;
+        for (let x = 0; x < w; x++) if (labels[y * w + x] === j) mask[ly + ((x / f) | 0)] += inv;
+      }
+      const m = blur(mask, lw, lh, sigmaPx / f);
+      for (let y = 0; y < h; y++) {
+        let fy = (y + 0.5) / f - 0.5;
+        if (fy < 0) fy = 0; else if (fy > lh - 1) fy = lh - 1;
+        const y0 = fy | 0, y1 = Math.min(lh - 1, y0 + 1), ty = fy - y0;
+        for (let x = 0; x < w; x++) {
+          let fx = (x + 0.5) / f - 0.5;
+          if (fx < 0) fx = 0; else if (fx > lw - 1) fx = lw - 1;
+          const x0 = fx | 0, x1 = Math.min(lw - 1, x0 + 1), tx = fx - x0;
+          const v0 = m[y0 * lw + x0] * (1 - tx) + m[y0 * lw + x1] * tx;
+          const v1 = m[y1 * lw + x0] * (1 - tx) + m[y1 * lw + x1] * tx;
+          const i = y * w + x;
+          // tiny bias towards the current color so flat ties do not flip
+          const v = v0 * (1 - ty) + v1 * ty + (labels[i] === j ? 1e-4 : 0);
+          if (v > best[i]) { best[i] = v; out[i] = j; }
+        }
       }
     }
     if (keep) for (let i = 0; i < n; i++) if (keep[i]) out[i] = labels[i];
@@ -320,6 +341,40 @@
       removed++;
     });
     return { labels: out, removed };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Kept areas as a patch on a finished cleanup: the connected area (in the ORIGINAL color map) under
+  // each kept point gets its original pixels back. This lets Keep / unlock work instantly on top of a
+  // cached cleanup instead of running the whole cleanup again.
+  // ---------------------------------------------------------------------------
+  function applyKeep(original, cleaned, w, h, points, problems) {
+    if (!points || !points.length) return cleaned;
+    const out = Uint8Array.from(cleaned);
+    const n = w * h;
+    const seen = new Uint8Array(n);
+    const stack = new Int32Array(n);
+    for (const pt of points) {
+      const x0 = Math.min(w - 1, Math.max(0, Math.round(pt.u * w)));
+      const y0 = Math.min(h - 1, Math.max(0, Math.round(pt.v * h)));
+      const s0 = y0 * w + x0;
+      if (seen[s0]) continue;
+      const lab = original[s0];
+      let top = 0;
+      stack[top++] = s0;
+      seen[s0] = 1;
+      while (top > 0) {
+        const p = stack[--top];
+        out[p] = lab;
+        if (problems) problems[p] = 0;
+        const x = p % w;
+        if (x > 0 && !seen[p - 1] && original[p - 1] === lab) { seen[p - 1] = 1; stack[top++] = p - 1; }
+        if (x < w - 1 && !seen[p + 1] && original[p + 1] === lab) { seen[p + 1] = 1; stack[top++] = p + 1; }
+        if (p >= w && !seen[p - w] && original[p - w] === lab) { seen[p - w] = 1; stack[top++] = p - w; }
+        if (p < n - w && !seen[p + w] && original[p + w] === lab) { seen[p + w] = 1; stack[top++] = p + w; }
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------
@@ -409,5 +464,5 @@
     return { labels: out, problems, stats };
   }
 
-  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, removeAreasAt, cleanup };
+  EVT.cleanup = { connectedRegions, distanceToOtherColor, findThinPixels, reassignThin, mergeSmallRegions, smoothEdges, removeAreasAt, applyKeep, cleanup };
 });
